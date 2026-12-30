@@ -1,3 +1,4 @@
 /target/
 *.pdb
 /out/
+scripts/sync.log
