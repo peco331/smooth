@@ -1171,8 +1171,12 @@ impl State {
     pub fn start_pins(&self) -> StartPins {
         self.cfg.bar.start_pins.clone().unwrap_or_else(|| StartPins::from_bar(self.pins()))
     }
-    pub fn start_folder(&self) -> Option<&Folder> {
-        self.cfg.bar.start_pins.as_ref()?.folder(self.start_folder?)
+    pub fn start_folder(&self) -> Option<Folder> {
+        let id = self.start_folder?;
+        if id >= crate::views::start::CAT_FOLDER_BASE {
+            return crate::views::start::category_folder(self, id);
+        }
+        self.cfg.bar.start_pins.as_ref()?.folder(id).cloned()
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {

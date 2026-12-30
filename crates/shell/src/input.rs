@@ -754,7 +754,7 @@ impl App {
                 let beside = slot == Slot::Bar(Island::Tray) && r.contains(x, y) && !r.center(24.0, 24.0).contains(x, y);
                 let drag = spot.drag.clone().filter(|_| !beside);
                 let pin = match &spot.act {
-                    Act::StartTile(tile) => Some(tile.clone()),
+                    Act::StartTile(tile) if !matches!(tile, Tile::Folder(id) if *id >= crate::views::start::CAT_FOLDER_BASE) => Some(tile.clone()),
                     _ => None,
                 };
                 Grab::Press { win: h, slot, place, label: spot.label.clone(), window: window_of(&spot.act), button, shift: win::held(VK_SHIFT), x, y, drag, pin, take: spot.take }

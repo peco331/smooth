@@ -28,10 +28,24 @@ const LETTER: f32 = 30.0;
 const APP: f32 = 42.0;
 const AZ: &str = "A–Z";
 
+pub const CAT_FOLDER_BASE: u32 = 0x8000_0000;
 const CAT_BOX_H: f32 = 122.0;
 const CAT_LABEL_H: f32 = 24.0;
 const CAT_CARD_H: f32 = CAT_BOX_H + CAT_LABEL_H;
 const CAT_GAP: f32 = 14.0;
+const CAT_SHEET_COLS: usize = 5;
+
+pub fn category_folder(st: &State, id: u32) -> Option<smooth_core::start::Folder> {
+    let idx = id.checked_sub(CAT_FOLDER_BASE)? as usize;
+    let all = listed(st);
+    let cats = categories_of(st);
+    let cat = cats.get(idx)?;
+    Some(smooth_core::start::Folder {
+        id,
+        name: category_label(cat.key).into(),
+        apps: cat.apps.iter().map(|&i| all[i].id.clone()).collect(),
+    })
+}
 
 pub fn category_label(key: &'static str) -> &'static str {
     let zh = smooth_core::i18n::language_code().starts_with("zh");
@@ -151,18 +165,7 @@ fn categories_height(st: &State) -> f32 {
         return 0.0;
     }
     let cc = cat_cols(st);
-    let ac = cols(st, false);
-    let mut h = HEADING;
-    for row in cats.chunks(cc) {
-        h += CAT_CARD_H + CAT_GAP;
-        for c in row {
-            if st.open_folders.contains(c.key) {
-                let rows = c.apps.len().div_ceil(ac).max(1) as f32;
-                h += HEADER + rows * TILE + 18.0;
-            }
-        }
-    }
-    h
+    HEADING + cats.len().div_ceil(cc) as f32 * (CAT_CARD_H + CAT_GAP)
 }
 fn list_height(st: &State) -> f32 {
     let apps = match st.cfg.search.apps_as {
@@ -320,17 +323,25 @@ pub fn drag_icon(ui: &Ui, tile: &Tile) {
 }
 
 pub fn folder_size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let count = st.start_folder().map_or(0, |f| f.apps.len());
-    let rows = count.div_ceil(FOLDER_COLS).clamp(1, 3);
-    let height = 80.0 + TILE * rows as f32;
-    (436.0, height.min(size(st, ctx).1 - 32.0))
+    let Some(f) = st.start_folder() else { return (436.0, 160.0) };
+    let is_cat = f.id >= CAT_FOLDER_BASE;
+    let cols = if is_cat { CAT_SHEET_COLS } else { FOLDER_COLS };
+    let max_rows = if is_cat { 4 } else { 3 };
+    let rows = f.apps.len().div_ceil(cols).clamp(1, max_rows);
+    let width: f32 = if is_cat { 548.0 } else { 436.0 };
+    let height = 84.0 + TILE * rows as f32;
+    (width.min(size(st, ctx).0 - 32.0), height.min(size(st, ctx).1 - 32.0))
 }
 
 pub fn folder(ui: &mut Ui) {
     let Some(f) = ui.st.start_folder() else { return };
+    let is_cat = f.id >= CAT_FOLDER_BASE;
+    let cols = if is_cat { CAT_SHEET_COLS } else { FOLDER_COLS };
     let mut a = ui.p.area().inset(PAD, PAD);
     let header = a.cut_top(38.0);
-    if ui.st.field == Some(Field::FolderName) {
+    if is_cat {
+        ui.center(&f.name, header.inset(8.0, 0.0), 16.0, 600, ui.c.text);
+    } else if ui.st.field == Some(Field::FolderName) {
         ui.field(header.inset(24.0, 0.0), Field::FolderName, tr("Folder name"), None, 16.0);
     } else {
         let width = (ui.p.measure(&f.name, 16.0, 600) + 32.0).clamp(72.0, header.w);
@@ -340,12 +351,24 @@ pub fn folder(ui: &mut Ui) {
         ui.center(&f.name, title.inset(8.0, 0.0), 16.0, 600, ui.c.text);
     }
     a.cut_top(6.0);
-    ui.out.body = Some((a, TILE * f.apps.len().div_ceil(FOLDER_COLS).max(1) as f32));
+    ui.out.body = Some((a, TILE * f.apps.len().div_ceil(cols).max(1) as f32));
 }
 
 pub fn folder_body(ui: &mut Ui) {
     let Some(f) = ui.st.start_folder() else { return };
     let mut a = ui.p.area();
+    if f.id >= CAT_FOLDER_BASE {
+        for row in f.apps.chunks(CAT_SHEET_COLS) {
+            for (id, r) in row.iter().zip(a.cut_top(TILE).columns(CAT_SHEET_COLS, 0.0)) {
+                let q = r.inset(4.0, 3.0);
+                let name = ui.st.app_name(id);
+                ui.spot(q, &name, 16.0, Act::Launch(id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
+                app_icon(ui, tile_icon(q), id);
+                tile_name(ui, r, &name);
+            }
+        }
+        return;
+    }
     grid(ui, &mut a, Some(f.id));
 }
 
@@ -489,12 +512,12 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
     let all = listed(st);
     let cats = categories_of(st);
     let cc = cat_cols(st);
-    let ac = cols(st, false);
-    for row in cats.chunks(cc) {
+    for (row_idx, row) in cats.chunks(cc).enumerate() {
         let band = a.cut_top(CAT_CARD_H);
         a.cut_top(CAT_GAP);
-        for (cat, mut slot) in row.iter().zip(band.columns(cc, CAT_GAP)) {
-            let open = st.open_folders.contains(cat.key);
+        for (col_idx, (cat, mut slot)) in row.iter().zip(band.columns(cc, CAT_GAP)).enumerate() {
+            let folder_id = CAT_FOLDER_BASE + (row_idx * cc + col_idx) as u32;
+            let open = st.start_folder == Some(folder_id);
             let box_r = slot.cut_top(CAT_BOX_H);
             let label_r = slot;
             if open {
@@ -503,7 +526,7 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
                 ui.plate(box_r, 14.0, c.card);
             }
             let label = category_label(cat.key);
-            ui.spot(label_r, label, 8.0, Act::AppFolder(cat.key.into())).role = Role::Toggle(open);
+            ui.spot(label_r, label, 8.0, Act::StartTile(Tile::Folder(folder_id)));
             ui.center(label, label_r, 12.0, if open { 600 } else { 400 }, if open { c.accent } else { c.dim });
 
             let mut inner = box_r.inset(14.0, 10.0);
@@ -522,8 +545,7 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
             }
             if cat.apps.len() > 4 {
                 let cell = cells[3];
-                let s = ui.spot(cell, label, 10.0, Act::AppFolder(cat.key.into()));
-                s.role = Role::Toggle(open);
+                let s = ui.spot(cell, label, 10.0, Act::StartTile(Tile::Folder(folder_id)));
                 s.tip = Some(format!("{label} ({})", cat.apps.len()));
                 let cluster = cell.center(34.0, 34.0);
                 let rest: Vec<&str> = cat.apps[3..].iter().take(4).map(|&idx| all[idx].id.as_str()).collect();
@@ -531,30 +553,6 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
                     let dx = if j % 2 == 0 { -8.5 } else { 8.5 };
                     let dy = if j < 2 { -8.5 } else { 8.5 };
                     app_icon(ui, cluster.center(14.0, 14.0).offset(dx, dy), id);
-                }
-            }
-        }
-        for cat in row {
-            if !st.open_folders.contains(cat.key) {
-                continue;
-            }
-            let app_rows = cat.apps.len().div_ceil(ac).max(1) as f32;
-            let drawer = a.cut_top(HEADER + app_rows * TILE + 8.0);
-            a.cut_top(10.0);
-            ui.plate(drawer, 14.0, c.card);
-            let mut body = drawer.inset(8.0, 4.0);
-            let mut head = body.cut_top(HEADER);
-            let label = category_label(cat.key);
-            let close_r = head.cut_right(28.0).center(24.0, 24.0);
-            ui.icon_button(close_r, g::UP, label, Act::AppFolder(cat.key.into()));
-            ui.text(&format!("{label} · {}", cat.apps.len()), head.inset(6.0, 0.0), 12.5, 600, c.accent);
-            for app_row in cat.apps.chunks(ac) {
-                for (&idx, r) in app_row.iter().zip(body.cut_top(TILE).columns(ac, 0.0)) {
-                    let app = all[idx];
-                    let q = r.inset(4.0, 3.0);
-                    ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
-                    app_icon(ui, tile_icon(q), &app.id);
-                    tile_name(ui, r, &app.name);
                 }
             }
         }
