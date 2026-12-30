@@ -226,6 +226,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             all.join(comma())
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Weather => st.weather.as_ref().map_or_else(String::new, |w| degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky)),
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
             _ => resting(st),
@@ -261,6 +262,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Weather => Some((tr("Weather").to_string(), Act::Toggle(What::Weather))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
     }
@@ -630,6 +632,30 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
+        Island::Weather => {
+            if let Some(w) = &st.weather {
+                if f.down {
+                    f.gap(8.0);
+                    f.add(20.0, |ui, r| ui.center(sky_glyph(w.sky, w.day), r, 15.0, 400, c.text));
+                    f.step(2.0);
+                    f.text(&degrees(st, w.temp), 12.0, 600, c.text);
+                    f.gap(8.0);
+                } else {
+                    f.gap(14.0);
+                    f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
+                    f.gap(7.0);
+                    f.text(&degrees(st, w.temp), 13.5, 600, c.text);
+                    f.gap(7.0);
+                    f.text(super::widgets::sky_name(w.sky), 12.5, 400, c.dim);
+                    f.gap(16.0);
+                }
+            } else {
+                f.gap(14.0);
+                f.icon(g::SUN, 15.0, c.dim);
+                f.gap(14.0);
+            }
+            return;
+        }
         Island::ShowDesktop => {
             let down = f.down;
             return f.add(SHOW_DESKTOP_W, |ui, r| {

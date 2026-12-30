@@ -2687,11 +2687,9 @@ impl App {
             None => self.here(),
         });
         let island = match &what {
-            What::Widget(i) => *i,
-            What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
+            _ => crate::overlay::owner_of(&self.st, &what).unwrap_or(Island::Pill),
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;

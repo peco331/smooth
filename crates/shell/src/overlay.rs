@@ -68,12 +68,29 @@ pub fn floats(st: &State, w: &What) -> bool {
     owner_of(st, w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
 }
 
-/// The island that owns `w` for the current configuration (Weather moves to the Pill when hidden from Status).
+/// The island that owns `w` for the current configuration.
 pub fn owner_of(st: &State, w: &What) -> Option<Island> {
-    if *w == What::Weather && !st.cfg.status.shows(smooth_core::config::Symbol::Weather) {
-        return Some(Island::Pill);
+    if *w == What::Weather {
+        if st.cfg.bar.zone(Island::Weather).is_some() {
+            return Some(Island::Weather);
+        }
+        if !st.cfg.status.shows(smooth_core::config::Symbol::Weather) {
+            return Some(Island::Pill);
+        }
+    }
+    if *w == What::Home && !st.cfg.status.calendar && matches!(st.cfg.bar.zone(Island::Pill), Some(smooth_core::config::Zone::Left) | Some(smooth_core::config::Zone::Right)) {
+        return Some(Island::Status);
     }
     panel_owner(w)
+}
+/// Anchor rect for a floating panel, respecting dynamic island ownership.
+fn anchored_for(st: &State, what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
+    if *what == What::Weather {
+        if let Some(i) = owner_of(st, what) {
+            return places.iter().find(|p| p.0 == i).map_or(from, |p| p.1);
+        }
+    }
+    layout::anchored(what, from, places)
 }
 
 /// The island that normally expands, even when the panel is set to float.
@@ -92,7 +109,7 @@ pub fn arrange(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<&Panel>, gro
     let places = layout::islands(st, sh, ctx, grown);
     let pill = places.iter().find(|p| p.0 == Island::Pill && st.pill_lies(ctx.monitor)).map(|p| p.1);
     let Some((p, b)) = open.zip(pill) else { return places };
-    let a = place_of(st, sh, *ctx, &Panel { from: layout::anchored(&p.what, p.from, &places), ..p.clone() }, None);
+    let a = place_of(st, sh, *ctx, &Panel { from: anchored_for(st, &p.what, p.from, &places), ..p.clone() }, None);
     if a.x >= b.right() || b.x >= a.right() || a.y >= b.bottom() || b.y >= a.bottom() {
         return places;
     }
@@ -735,11 +752,7 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| {
             p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| {
-                let from = if p.what == What::Weather && !st.cfg.status.shows(smooth_core::config::Symbol::Weather) {
-                    places.iter().find(|i| i.0 == Island::Pill).map_or(p.from, |i| i.1)
-                } else {
-                    layout::anchored(&p.what, p.from, &places)
-                };
+                let from = anchored_for(st, &p.what, p.from, &places);
                 Panel { from, ..p }
             })
         };
@@ -1633,6 +1646,13 @@ mod tests {
             assert_eq!(grows_from(&st, &What::Widget(Island::Apps)), None);
             assert_eq!(grows_from(&st, &What::Windows("app".into())), None);
         }
+        // Dedicated Weather island owns What::Weather; Pill on Left/Right leaves Home on Status.
+        st.cfg.bar.put(Island::Weather, Some(smooth_core::config::Zone::Left));
+        st.cfg.bar.put(Island::Pill, Some(smooth_core::config::Zone::Right));
+        st.cfg.status.hidden.push(smooth_core::config::Symbol::Weather);
+        st.cfg.status.calendar = false;
+        assert_eq!(owner_of(&st, &What::Weather), Some(Island::Weather));
+        assert_eq!(owner_of(&st, &What::Home), Some(Island::Status));
         // An upright bar is too narrow to grow into a panel.
         for edge in [Edge::Left, Edge::Right] {
             st.cfg.bar.edge = edge;

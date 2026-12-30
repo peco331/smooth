@@ -291,11 +291,6 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     let Some(w) = &st.weather else { return };
     let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
     let mut h = a.cut_top(64.0);
-    if !st.cfg.status.shows(smooth_core::config::Symbol::Weather) {
-        let home_btn = h.cut_right(34.0).center(30.0, 30.0);
-        ui.icon_button(home_btn, g::BELL, tr("Home"), Act::Open(What::Home)).tip = Some(tr("Home").into());
-        h.cut_right(6.0);
-    }
     ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, smooth_compose::Align::Left));
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);

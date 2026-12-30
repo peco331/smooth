@@ -192,12 +192,28 @@ pub fn installed() -> Vec<App> {
     }
     with_explorer(v)
 }
-/// Filter out manuals, web links, directory shortcuts, and broken shortcuts whose local target file no longer exists.
+/// Filter out manuals, web links, uninstallers, directory shortcuts, and broken shortcuts whose local target file no longer exists.
 fn keep_installed(a: &App) -> bool {
     let t = a.target.to_lowercase();
     let junk = t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e));
     let dead_or_dir = a.target.get(1..3) == Some(":\\") && !Path::new(&a.target).is_file();
-    !junk && !dead_or_dir
+    !junk && !dead_or_dir && !is_uninstaller(&a.name, &a.target)
+}
+/// Whether a Start menu entry is an app uninstaller shortcut rather than an actual app or dedicated cleanup tool.
+fn is_uninstaller(name: &str, target: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    let by_name = n == "卸载" || n == "uninstall" || n.starts_with("卸载") || n.starts_with("修复或卸载") || n.starts_with("uninstall ");
+    let stem = Path::new(target).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_lowercase();
+    let keep_tool = stem == "bcuninstaller" || stem == "display driver uninstaller";
+    let by_target = !keep_tool
+        && (matches!(stem.as_str(), "uninst" | "uninstall")
+            || stem.starts_with("unins0")
+            || stem.starts_with("uninstall ")
+            || stem.starts_with("uninstall_")
+            || stem.starts_with("uninstall-")
+            || stem.ends_with("uninst")
+            || stem.ends_with("uninstall"));
+    by_name || by_target
 }
 /// Whether an app id points to an existing local file path rather than a stale `shell:AppsFolder` id.
 fn is_direct_path(id: &str) -> bool {
@@ -1143,6 +1159,12 @@ mod tests {
         assert!(!keep_installed(&app(&dir, &dir)), "directory shortcut is filtered");
         assert!(!keep_installed(&app("Manual", r"C:\docs\readme.pdf")), "manual shortcut is filtered");
         assert!(!keep_installed(&app("https://example.com", "")), "web link is filtered");
+        assert!(is_uninstaller("Uninstall Demo", ""));
+        assert!(is_uninstaller("卸载 演示软件", ""));
+        assert!(is_uninstaller("修复或卸载Demo", ""));
+        assert!(is_uninstaller("Remove Tool", r"C:\App\unins000.exe"));
+        assert!(!is_uninstaller("Display Driver Uninstaller", r"C:\Tools\Display Driver Uninstaller.exe"));
+        assert!(!is_uninstaller("软件深度卸载 - BCU", r"C:\Tools\BCUninstaller.exe"));
         assert!(is_direct_path(&exe));
         assert!(!is_direct_path(&missing), "moved portable app id falls back to AppsFolder");
         assert!(!is_direct_path("Vendor.Pkg_123!App"));
