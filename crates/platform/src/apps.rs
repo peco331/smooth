@@ -174,13 +174,10 @@ pub fn installed() -> Vec<App> {
         }
     };
     let mut v = read().unwrap_or_default();
+    // Manuals, web links, and dead shortcuts whose target no longer exists only get in the way.
+    v.retain(|(a, _)| keep_installed(a));
     v.extend(new_ones(&v, on_desktop()));
     let mut v = own_targets(v);
-    // Manuals and web links next to programs only get in the way.
-    v.retain(|a| {
-        let t = a.target.to_lowercase();
-        !(t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e)))
-    });
     let entries = Entries::new(entries());
     let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
     for a in v.iter_mut().filter(|a| !a.id.contains('!')) {
@@ -194,6 +191,17 @@ pub fn installed() -> Vec<App> {
         };
     }
     with_explorer(v)
+}
+/// Filter out manuals, web links, and broken shortcuts whose local target no longer exists.
+fn keep_installed(a: &App) -> bool {
+    let t = a.target.to_lowercase();
+    let junk = t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e));
+    let dead = a.target.get(1..3) == Some(":\\") && !Path::new(&a.target).exists();
+    !junk && !dead
+}
+/// Whether an app id points to an existing local file path rather than a stale `shell:AppsFolder` id.
+fn is_direct_path(id: &str) -> bool {
+    id.contains(":\\") && Path::new(id).exists()
 }
 /// Windows can leave Explorer out of its list, and then a pin of it had neither a picture nor anything to start.
 /// A list with nothing in it could not be read, and stays empty, as pins are only held against one that could.
@@ -318,7 +326,15 @@ fn item(id: &str) -> Result<IShellItem> {
         let direct = id.contains(":\\") || id.starts_with("\\\\") || id.starts_with("::");
         let p = if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") };
         let listed = SHCreateItemFromParsingName(&HSTRING::from(p), None);
-        listed.or_else(|e| if id == EXPLORER { SHCreateItemFromParsingName(&HSTRING::from(crate::util::explorer()), None) } else { Err(e) })
+        listed.or_else(|e| {
+            if direct && !id.starts_with("::") {
+                SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None)
+            } else if id == EXPLORER {
+                SHCreateItemFromParsingName(&HSTRING::from(crate::util::explorer()), None)
+            } else {
+                Err(e)
+            }
+        })
     }
 }
 
@@ -567,7 +583,7 @@ pub fn launch(id: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
+    let direct = is_direct_path(id);
     if admin && !direct {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);
@@ -587,7 +603,7 @@ pub fn opens_files(id: &str) -> bool {
 pub fn open_files(id: &str, exe: &str, files: &[String]) -> bool {
     let args = |own: &str| smooth_core::tasks::arguments(own, files);
     // A program, or a shortcut, which adds its own arguments by itself.
-    if id.contains(":\\") {
+    if is_direct_path(id) {
         if id.to_lowercase().ends_with(".lnk") {
             let (target, own) = behind(id);
             if target.contains(":\\") {
@@ -1113,5 +1129,20 @@ mod tests {
         let _ = std::fs::remove_file(&at);
         assert_eq!(target.to_lowercase(), format!(r"{windows}\System32\cmd.exe").to_lowercase());
         assert_eq!(args, format!(r#"/k dir "{windows}\Fonts""#));
+    }
+    #[test]
+    fn filters_dead_shortcuts_and_detects_stale_direct_ids() {
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let missing = std::env::temp_dir().join(format!("smooth-missing-{}.exe", std::process::id())).to_string_lossy().into_owned();
+        let app = |id: &str, target: &str| App { id: id.into(), target: target.into(), ..Default::default() };
+        assert!(keep_installed(&app(&exe, &exe)));
+        assert!(keep_installed(&app("Vendor.Pkg_123!App", "")));
+        assert!(keep_installed(&app("steam://rungameid/1", "")));
+        assert!(!keep_installed(&app(&missing, &missing)), "dead local shortcut target is filtered");
+        assert!(!keep_installed(&app("Manual", r"C:\docs\readme.pdf")), "manual shortcut is filtered");
+        assert!(!keep_installed(&app("https://example.com", "")), "web link is filtered");
+        assert!(is_direct_path(&exe));
+        assert!(!is_direct_path(&missing), "moved portable app id falls back to AppsFolder");
+        assert!(!is_direct_path("Vendor.Pkg_123!App"));
     }
 }
