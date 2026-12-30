@@ -171,8 +171,11 @@ impl App {
             }
             Act::One(id, w) => self.turn_to(&self.st.icon_of(&id, w), &[w]),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
-            Act::Launch(id) => self.launch(id, false),
-            Act::Admin(id) => self.launch(id, true),
+            Act::Launch(id) => self.launch(id, false, false),
+            Act::Admin(id) => {
+                let from_start = matches!(self.panel(), Some(What::Start | What::StartFolder(_)));
+                self.launch(id, true, !from_start);
+            }
             Act::Jump(exe, args) => {
                 self.expect();
                 self.close(false);
@@ -181,7 +184,7 @@ impl App {
                 });
             }
             Act::Document(id, file) => self.open_files(id, vec![file]),
-            Act::NewWindow(id) => self.launch(id, false),
+            Act::NewWindow(id) => self.launch(id, false, true),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {
@@ -202,7 +205,7 @@ impl App {
             Act::StartPin(id, on) => {
                 self.arrange(|p| p.set_pin(&id, on));
             }
-            Act::StartTile(Tile::App(id)) => self.launch(id, false),
+            Act::StartTile(Tile::App(id)) => self.launch(id, false, false),
             Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
@@ -788,7 +791,7 @@ impl App {
             let icon = self.st.blinking.get(id).cloned().or_else(|| own.then(|| self.icon_behind(id)).flatten());
             return match icon {
                 Some(i) if self.windows_behind(id).is_empty() => self.call_back(id, &i),
-                _ => self.launch(id.to_string(), false),
+                _ => self.launch(id.to_string(), false, true),
             };
         }
         self.turn_to(id, &w);
@@ -870,18 +873,18 @@ impl App {
     }
     fn bring(&mut self, id: &str, window: Option<isize>) {
         let Some(w) = window else {
-            return self.launch(id.to_string(), false);
+            return self.launch(id.to_string(), false, true);
         };
         self.close(false);
         self.poke(&self.st.icon_of(id, w), Poke::Hop(STEP));
         wins::activate(w);
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    fn launch(&mut self, id: String, admin: bool, taskbar_pin: bool) {
         self.expect();
         self.close(false);
         self.starts(&id);
         let profile = self.st.profile(&id).cloned();
-        let shortcut = smooth_core::tasks::pinned_shortcut(&id, &self.st.shortcuts).map(str::to_string);
+        let shortcut = taskbar_pin.then(|| smooth_core::tasks::pinned_shortcut(&id, &self.st.shortcuts).map(str::to_string)).flatten();
         util::thread("launch", move || {
             if let Some(p) = profile {
                 let (program, args) = p.start();
