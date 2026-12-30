@@ -1161,7 +1161,8 @@ impl Overlay {
                 // Out in the corner it is the button next to it that is meant.
                 let ((at, _), (len, deep)) = (self.edge.turn((x - f.rect.x, y - f.rect.y)), self.edge.turn((f.rect.w, f.rect.h)));
                 let inside = if self.edge.upright() { deep.min(views::bar::PILL_H) } else { deep } / 2.0;
-                let at = if (0.0..len).contains(&at) { at } else { at.clamp(inside, (len - inside).max(inside)) };
+                let edge_pad = inside.min(len / 2.0);
+                let at = if (0.0..len).contains(&at) { at } else { at.clamp(edge_pad, (len - edge_pad).max(edge_pad)) };
                 let r = self.edge.place((f.rect.w, f.rect.h), Seat { at, off: inside, ..Default::default() });
                 Some((r.x, r.y))
             };
