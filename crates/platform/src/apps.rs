@@ -192,12 +192,12 @@ pub fn installed() -> Vec<App> {
     }
     with_explorer(v)
 }
-/// Filter out manuals, web links, and broken shortcuts whose local target no longer exists.
+/// Filter out manuals, web links, directory shortcuts, and broken shortcuts whose local target file no longer exists.
 fn keep_installed(a: &App) -> bool {
     let t = a.target.to_lowercase();
     let junk = t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e));
-    let dead = a.target.get(1..3) == Some(":\\") && !Path::new(&a.target).exists();
-    !junk && !dead
+    let dead_or_dir = a.target.get(1..3) == Some(":\\") && !Path::new(&a.target).is_file();
+    !junk && !dead_or_dir
 }
 /// Whether an app id points to an existing local file path rather than a stale `shell:AppsFolder` id.
 fn is_direct_path(id: &str) -> bool {
@@ -1139,6 +1139,8 @@ mod tests {
         assert!(keep_installed(&app("Vendor.Pkg_123!App", "")));
         assert!(keep_installed(&app("steam://rungameid/1", "")));
         assert!(!keep_installed(&app(&missing, &missing)), "dead local shortcut target is filtered");
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        assert!(!keep_installed(&app(&dir, &dir)), "directory shortcut is filtered");
         assert!(!keep_installed(&app("Manual", r"C:\docs\readme.pdf")), "manual shortcut is filtered");
         assert!(!keep_installed(&app("https://example.com", "")), "web link is filtered");
         assert!(is_direct_path(&exe));
