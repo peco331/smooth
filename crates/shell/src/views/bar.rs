@@ -444,12 +444,12 @@ pub fn device_glyph(k: DeviceKind) -> char {
         DeviceKind::Phone => g::PHONE,
     }
 }
-/// The battery of a device is nobody's business until it runs out.
+/// Colour-code peripheral battery levels: green (>50%), amber (21–50%), red (<=20%).
 pub fn device_color(percent: u8, c: &Palette) -> Color {
     match percent {
-        0..=10 => c.bad,
-        11..=Status::LOW => c.warn,
-        _ => c.dim,
+        0..=Status::LOW => c.bad,
+        21..=50 => c.warn,
+        _ => c.good,
     }
 }
 
