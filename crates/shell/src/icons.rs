@@ -38,6 +38,10 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if key.starts_with("tray:") || key.is_empty() {
         return None;
     }
+    if let Some(spec) = key.strip_prefix("ime:") {
+        let (path, idx) = spec.rsplit_once(',').and_then(|(p, n)| Some((p, n.trim().parse::<i32>().ok()?))).unwrap_or((spec, 0));
+        return apps::icon_from_file(path, idx, 32);
+    }
     let round = |p| if ROUND.load(Relaxed) { image::round_off(p) } else { p };
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // An icon chosen by the user.

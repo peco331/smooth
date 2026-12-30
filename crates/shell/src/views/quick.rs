@@ -648,7 +648,7 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
     let foot = a.cut_bottom(36.0);
     ui.button(foot, Some(g::ADD), tr("Devices"), Kind::Normal, Act::Url(DEVICES.into()));
     a.cut_bottom(10.0);
-    if !on {
+    if !on && st.net.devices.is_empty() {
         ui.empty(a, g::BLUETOOTH, tr("Bluetooth is off"), "");
     } else if st.net.devices.is_empty() {
         ui.empty(a, g::BLUETOOTH, tr("No paired devices"), "");

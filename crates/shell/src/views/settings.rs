@@ -855,7 +855,7 @@ fn islands(l: &mut List) {
             );
         }
     }
-    if st.net.bluetooth.is_some() {
+    if st.net.bluetooth.is_some() || !st.net.devices.is_empty() {
         l.toggle(tr("Batteries of devices"), tr("A small ring for each one that is connected over Bluetooth"), cfg.status.devices, |c| c.status.devices ^= true);
     }
     if !super::bar::opens_quick(st) {

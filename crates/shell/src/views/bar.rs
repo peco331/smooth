@@ -655,6 +655,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             if let Some(l) = st.keyboard.layout() {
                 chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
+                    if !l.icon.is_empty() {
+                        let icon = IconRef::File(format!("ime:{}", l.icon));
+                        f.add(16.0, |ui, r| ui.picture(&icon, r.center(15.0, 15.0)));
+                        f.step(4.0);
+                    }
                     // As wide as the widest of them, so that the clock stays where it is.
                     let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
                     f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
@@ -666,11 +671,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 chunk(f, "Bluetooth", words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Bluetooth)), &mut |f| {
                     for (n, (d, v)) in rings.iter().enumerate() {
                         f.gap(if n > 0 { 7.0 } else { 0.0 });
+                        let col = device_color(*v, &c);
                         f.add(20.0, |ui, r| {
-                            let col = device_color(*v, &c);
                             ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, *v as f32 / 100.0, col, c.track);
                             ui.p.icon(device_glyph(d.kind), r, 9.0, col);
                         });
+                        if !f.down {
+                            f.step(3.0);
+                            f.text(&smooth_core::i18n::percent(*v), 12.0, 500, col);
+                        }
                     }
                 });
             }

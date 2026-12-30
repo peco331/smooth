@@ -440,6 +440,10 @@ fn in_file(path: impl Param<PCWSTR>, index: i32, px: i32) -> Option<Pixels> {
         p
     }
 }
+/// Extract an icon from a resource file (`.dll`, `.exe`, `.ico`) at `index`.
+pub fn icon_from_file(path: &str, index: i32, px: i32) -> Option<Pixels> {
+    in_file(&HSTRING::from(path), index, px).map(image::trim)
+}
 /// A small preview of a file: the picture itself, a page, a video frame, or else its icon.
 pub fn preview(path: &str, px: i32) -> Option<Pixels> {
     unsafe {
@@ -584,6 +588,12 @@ pub fn open_files(id: &str, exe: &str, files: &[String]) -> bool {
     let args = |own: &str| smooth_core::tasks::arguments(own, files);
     // A program, or a shortcut, which adds its own arguments by itself.
     if id.contains(":\\") {
+        if id.to_lowercase().ends_with(".lnk") {
+            let (target, own) = behind(id);
+            if target.contains(":\\") {
+                return crate::util::run(&target, &args(&own), false);
+            }
+        }
         return crate::util::run(id, &args(""), false);
     }
     if id.contains('!') {

@@ -699,10 +699,11 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                 }
             }
             net.scanning = pending.is_some();
-            if net.bluetooth != Some(true) {
-                net.listed(vec![]);
-            } else if devices {
-                net.listed(paired());
+            if devices {
+                let bt = if net.bluetooth == Some(true) { paired() } else { vec![] };
+                net.listed(merge_peripherals(bt, batteryhub_devices()));
+            } else if net.bluetooth != Some(true) {
+                net.listed(batteryhub_devices());
             }
             if last.as_ref() != Some(&net) {
                 last = Some(net.clone());
@@ -720,6 +721,97 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
         std::thread::sleep(Duration::from_millis(ms));
         let _ = tx.send(c);
     });
+}
+
+fn infer_peripheral_kind(name: &str, id: &str) -> smooth_core::bluetooth::DeviceKind {
+    use smooth_core::bluetooth::DeviceKind;
+    let n = name.to_lowercase();
+    let d = id.to_lowercase();
+    if ["headphone", "headset", "earbud", "buds", "airpod", "pods", "arctis", "cloud ", "blackshark", "barracuda"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Headphones;
+    }
+    if ["speaker", "soundbar"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Speaker;
+    }
+    if ["controller", "gamepad", "dualsense", "dualshock", "xbox", "joy-con", "8bitdo"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Gamepad;
+    }
+    if d.starts_with("evision:") || ["keyboard", "keypad", "keychron", "nuphy", "wooting", "mx keys", "v98", "k75", "k87"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Keyboard;
+    }
+    if ["mouse", "trackball", "trackpad", "superlight", "g pro", "g502", "g304", "g305", "viper", "deathadder", "basilisk", "mx master", "mx anywhere"].iter().any(|k| n.contains(k))
+        || d.starts_with("logi:")
+    {
+        return DeviceKind::Mouse;
+    }
+    DeviceKind::Other
+}
+
+fn parse_batteryhub_log(text: &str) -> Vec<Bluetooth> {
+    let mut map: std::collections::BTreeMap<String, Bluetooth> = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once("  device ") else { continue };
+        let Some((head, details)) = rest.split_once("]: ") else { continue };
+        let Some((name, dev_id)) = head.rsplit_once(" [") else { continue };
+        let name = name.trim();
+        let dev_id = dev_id.trim();
+        if name.is_empty() || dev_id.is_empty() {
+            continue;
+        }
+        let connected = if details.contains("connected true") {
+            true
+        } else if details.contains("connected false") {
+            false
+        } else {
+            continue;
+        };
+        let battery = details
+            .split(',')
+            .find_map(|part| part.trim().strip_suffix('%').and_then(|num| num.trim().parse::<u8>().ok()))
+            .filter(|&p| p <= 100);
+        let kind = infer_peripheral_kind(name, dev_id);
+        map.insert(
+            dev_id.to_string(),
+            Bluetooth { name: name.to_string(), connected, battery, kind, container: 0, audio: false },
+        );
+    }
+    map.into_values().collect()
+}
+
+fn batteryhub_devices() -> Vec<Bluetooth> {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return vec![] };
+    let path = std::path::PathBuf::from(base).join("BatteryHub").join("Taskbar").join("BatteryHub.log");
+    let Ok(mut file) = std::fs::File::open(path) else { return vec![] };
+    use std::io::{Read, Seek, SeekFrom};
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    const MAX_TAIL: u64 = 128 * 1024;
+    if len > MAX_TAIL {
+        let _ = file.seek(SeekFrom::End(-(MAX_TAIL as i64)));
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return vec![];
+    }
+    parse_batteryhub_log(&String::from_utf8_lossy(&buf))
+}
+
+fn merge_peripherals(mut bt: Vec<Bluetooth>, extra: Vec<Bluetooth>) -> Vec<Bluetooth> {
+    use smooth_core::bluetooth::DeviceKind;
+    for e in extra {
+        if let Some(existing) = bt.iter_mut().find(|d| d.name.eq_ignore_ascii_case(&e.name)) {
+            if existing.battery.is_none() {
+                existing.battery = e.battery;
+            }
+            if existing.kind == DeviceKind::Other {
+                existing.kind = e.kind;
+            }
+            existing.connected |= e.connected;
+        } else {
+            bt.push(e);
+        }
+    }
+    bt.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
+    bt
 }
 
 #[cfg(test)]
@@ -896,5 +988,31 @@ mod tests {
         assert_eq!(n.failed, None);
         n.joined("new", true);
         assert_eq!((n.joining, n.failed), (None, None));
+    }
+
+    #[test]
+    fn batteryhub_log_parses_latest_state_and_merges_without_duplicates() {
+        use smooth_core::bluetooth::DeviceKind;
+        let sample = "\
+2026-12-30 12:00:00  start BatteryHub v3.1
+2026-12-30 12:01:00  device Wireless Mouse [vendor:mouse1]: connected true, 88%, charging false
+2026-12-30 12:02:00  device Mechanical Keyboard [evision:1001]: connected true, 64%, charging false
+2026-12-30 12:03:00  device Wireless Mouse [vendor:mouse1]: connected true, 85%, charging false
+2026-12-30 12:04:00  device Studio Headset [vendor:hs1]: connected false, 40%, charging false
+";
+        let parsed = parse_batteryhub_log(sample);
+        assert_eq!(parsed.len(), 3);
+        let mouse = parsed.iter().find(|d| d.name == "Wireless Mouse").unwrap();
+        assert_eq!((mouse.connected, mouse.battery, mouse.kind), (true, Some(85), DeviceKind::Mouse));
+        let kb = parsed.iter().find(|d| d.name == "Mechanical Keyboard").unwrap();
+        assert_eq!((kb.connected, kb.battery, kb.kind), (true, Some(64), DeviceKind::Keyboard));
+        let hs = parsed.iter().find(|d| d.name == "Studio Headset").unwrap();
+        assert_eq!((hs.connected, hs.battery, hs.kind), (false, Some(40), DeviceKind::Headphones));
+
+        let bt = vec![Bluetooth { name: "Wireless Mouse".into(), connected: true, battery: None, kind: DeviceKind::Other, container: 42, audio: false }];
+        let merged = merge_peripherals(bt, parsed);
+        assert_eq!(merged.len(), 3);
+        let m = merged.iter().find(|d| d.name == "Wireless Mouse").unwrap();
+        assert_eq!((m.container, m.battery, m.kind), (42, Some(85), DeviceKind::Mouse));
     }
 }

@@ -407,6 +407,20 @@ pub fn pinned_as<'a>(app: &'a str, pins: &'a [String], shortcuts: &[Shortcut]) -
     files.next().filter(|f| files.all(|o| o == *f)).map_or(app, |f| f)
 }
 
+/// A taskbar shortcut that starts `id` with arguments of its own, such as a browser pinned to a specific profile.
+/// Two distinct such shortcuts leave open which one is meant.
+pub fn pinned_shortcut<'a>(id: &str, shortcuts: &'a [Shortcut]) -> Option<&'a str> {
+    if id.is_empty() || id.contains(":\\") {
+        return None;
+    }
+    let mut files = shortcuts
+        .iter()
+        .filter(|s| s.id.eq_ignore_ascii_case(id) && s.program.is_empty() && !s.file.is_empty())
+        .map(|s| s.file.as_str());
+    let first = files.next()?;
+    files.all(|o| o.eq_ignore_ascii_case(first)).then_some(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,6 +704,20 @@ mod tests {
         assert_eq!(pinned("Browser", &[r"C:\Pins\Page.lnk"]), "Browser", "a page of it is something else");
         assert_eq!(pinned("Mail", &[r"C:\Pins\1.lnk", r"C:\Pins\2.lnk"]), "Mail", "either of two");
         assert_eq!(pinned("", &[r"C:\Pins\Browser.lnk"]), "");
+    }
+    #[test]
+    fn taskbar_shortcut_with_arguments_is_used_when_launching_its_app() {
+        let shortcuts = [
+            Shortcut { id: "Chrome".into(), program: String::new(), file: r"C:\Pins\Google Chrome.lnk".into() },
+            Shortcut { id: "Edge".into(), program: r"C:\Edge\msedge.exe".into(), file: r"C:\Pins\Edge.lnk".into() },
+            Shortcut { id: "Dup".into(), program: String::new(), file: r"C:\Pins\Dup1.lnk".into() },
+            Shortcut { id: "Dup".into(), program: String::new(), file: r"C:\Pins\Dup2.lnk".into() },
+        ];
+        assert_eq!(pinned_shortcut("chrome", &shortcuts), Some(r"C:\Pins\Google Chrome.lnk"));
+        assert_eq!(pinned_shortcut("Edge", &shortcuts), None, "plain shortcut needs no arguments");
+        assert_eq!(pinned_shortcut("Dup", &shortcuts), None, "ambiguous shortcuts");
+        assert_eq!(pinned_shortcut(r"C:\Pins\Google Chrome.lnk", &shortcuts), None);
+        assert_eq!(pinned_shortcut("", &shortcuts), None);
     }
     #[test]
     fn pins_that_come_late_still_lead() {

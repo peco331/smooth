@@ -881,11 +881,12 @@ impl App {
         self.close(false);
         self.starts(&id);
         let profile = self.st.profile(&id).cloned();
+        let shortcut = smooth_core::tasks::pinned_shortcut(&id, &self.st.shortcuts).map(str::to_string);
         util::thread("launch", move || {
             if let Some(p) = profile {
                 let (program, args) = p.start();
                 util::run(&program, &args, admin);
-            } else {
+            } else if !shortcut.as_deref().is_some_and(|s| apps::launch(s, admin)) {
                 apps::launch(&id, admin);
             }
         });
@@ -897,9 +898,13 @@ impl App {
         self.starts(&id);
         let exe = self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.exe.clone()).unwrap_or_default();
         let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(&id).cloned());
+        let shortcut = smooth_core::tasks::pinned_shortcut(&id, &self.st.shortcuts).map(str::to_string);
         util::thread("open", move || {
-            let opened =
-                if let Some((program, own)) = profile.map(|p| p.start()) { util::run(&program, &smooth_core::tasks::arguments(&own, &files), false) } else { apps::open_files(&id, &exe, &files) };
+            let opened = if let Some((program, own)) = profile.map(|p| p.start()) {
+                util::run(&program, &smooth_core::tasks::arguments(&own, &files), false)
+            } else {
+                shortcut.as_deref().is_some_and(|s| apps::open_files(s, &exe, &files)) || apps::open_files(&id, &exe, &files)
+            };
             if !opened {
                 link.send(crate::jobs::Msg::NotOpened(name));
             }
