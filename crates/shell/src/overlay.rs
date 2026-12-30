@@ -61,11 +61,19 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    panel_owner(w).filter(|_| !floats(st, w))
+    owner_of(st, w).filter(|_| !floats(st, w))
 }
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start can do so on its own.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
+    owner_of(st, w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
+}
+
+/// The island that owns `w` for the current configuration (Weather moves to the Pill when hidden from Status).
+pub fn owner_of(st: &State, w: &What) -> Option<Island> {
+    if *w == What::Weather && !st.cfg.status.shows(smooth_core::config::Symbol::Weather) {
+        return Some(Island::Pill);
+    }
+    panel_owner(w)
 }
 
 /// The island that normally expands, even when the panel is set to float.
@@ -725,8 +733,16 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
-        let floating =
-            |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| Panel { from: layout::anchored(&p.what, p.from, &places), ..p });
+        let floating = |p: &Option<Panel>, sheet: bool| {
+            p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| {
+                let from = if p.what == What::Weather && !st.cfg.status.shows(smooth_core::config::Symbol::Weather) {
+                    places.iter().find(|i| i.0 == Island::Pill).map_or(p.from, |i| i.1)
+                } else {
+                    layout::anchored(&p.what, p.from, &places)
+                };
+                Panel { from, ..p }
+            })
+        };
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let at_bar = st.cfg.switcher.place == SwitcherAt::Bar && panel.as_ref().is_some_and(|p| p.what == What::Switcher);
         let rect_of = |p: &Panel| place_of(st, &sh, cx.ctx, p, apps);

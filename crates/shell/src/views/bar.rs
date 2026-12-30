@@ -248,6 +248,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (pair(tr("Copy"), &st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(if st.cfg.pill.player { What::Player } else { What::Home })),
+            _ if st.cfg.pill.at_rest == AtRest::Weather && st.weather.is_some() && !st.cfg.status.shows(Symbol::Weather) => (tr("Weather").to_string(), Act::Toggle(What::Weather)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),

@@ -8,10 +8,10 @@ use smooth_core::i18n::tr;
 use smooth_core::start::Tile;
 use smooth_core::{rect, Rect};
 
-const PAD: f32 = 18.0;
-const TILE: f32 = 92.0;
-const COLUMN: f32 = 604.0 / 6.0;
-pub const ICON_SIZE: f32 = 40.0;
+const PAD: f32 = 24.0;
+const TILE: f32 = 82.0;
+const COLUMN: f32 = 104.0;
+pub const ICON_SIZE: f32 = 36.0;
 pub const FOLDER_RADIUS: f32 = 11.5;
 const HEADER: f32 = 30.0;
 const FOLDER_COLS: usize = 4;
@@ -28,8 +28,10 @@ const LETTER: f32 = 30.0;
 const APP: f32 = 42.0;
 const AZ: &str = "A–Z";
 
-const CAT_CARD_H: f32 = 152.0;
-const CAT_GAP: f32 = 10.0;
+const CAT_BOX_H: f32 = 122.0;
+const CAT_LABEL_H: f32 = 24.0;
+const CAT_CARD_H: f32 = CAT_BOX_H + CAT_LABEL_H;
+const CAT_GAP: f32 = 14.0;
 
 pub fn category_label(key: &'static str) -> &'static str {
     let zh = smooth_core::i18n::language_code().starts_with("zh");
@@ -50,12 +52,24 @@ pub fn category_label(key: &'static str) -> &'static str {
     }
 }
 
+fn view_switch_label(mode: AppsAs) -> String {
+    let zh = smooth_core::i18n::language_code().starts_with("zh");
+    match (zh, mode) {
+        (true, AppsAs::Categories) => "视图：分类 ▾".into(),
+        (true, AppsAs::Grid) => "视图：网格 ▾".into(),
+        (true, AppsAs::List) => "视图：列表 ▾".into(),
+        (false, AppsAs::Categories) => "View: Category ▾".into(),
+        (false, AppsAs::Grid) => "View: Grid ▾".into(),
+        (false, AppsAs::List) => "View: List ▾".into(),
+    }
+}
+
 /// How many apps are next to each other, how many rows of pins there are before one has to scroll, and how many of all apps.
 fn shape(st: &State) -> (usize, usize, f32) {
     match st.cfg.search.start_size {
         StartSize::Small => (5, 2, 1.4),
         StartSize::Normal => (6, 3, 2.2),
-        StartSize::Large => (8, 3, 2.0),
+        StartSize::Large => (8, 3, 1.8),
     }
 }
 fn cat_cols(st: &State) -> usize {
@@ -165,7 +179,7 @@ fn shown_height(st: &State) -> f32 {
     let all_h = if listed(st).is_empty() {
         0.0
     } else if st.cfg.search.apps_as == AppsAs::Categories {
-        HEADING + 2.0 * (CAT_CARD_H + CAT_GAP)
+        HEADING + 1.35 * (CAT_CARD_H + CAT_GAP)
     } else {
         HEADING + apps * TILE
     };
@@ -337,11 +351,11 @@ pub fn folder_body(ui: &mut Ui) {
 
 /// The icon inside the shortcut's clickable area, also the origin of a folder opening.
 pub fn tile_icon(spot: Rect) -> Rect {
-    rect(spot.cx() - ICON_SIZE / 2.0, spot.y + 12.0, ICON_SIZE, ICON_SIZE)
+    rect(spot.cx() - ICON_SIZE / 2.0, spot.y + 8.0, ICON_SIZE, ICON_SIZE)
 }
 
 fn tile_name(ui: &Ui, r: Rect, name: &str) {
-    ui.center(name, rect(r.x + 5.0, r.bottom() - 31.0, r.w - 10.0, 20.0), 12.0, 400, ui.c.text);
+    ui.center(name, rect(r.x + 5.0, r.bottom() - 28.0, r.w - 10.0, 20.0), 11.5, 400, ui.c.text);
 }
 
 /// Draw both the static tiles and their individual layers during a drag.
@@ -435,8 +449,19 @@ pub fn body(ui: &mut Ui) {
         return;
     }
     let mut top = a.cut_top(HEADING).inset(6.0, 0.0);
+    let view_txt = view_switch_label(st.cfg.search.apps_as);
+    let vw = ui.p.measure(&view_txt, 12.0, 500) + 18.0;
+    let vbtn = top.cut_right(vw).center(vw, 24.0);
+    let next_mode = match st.cfg.search.apps_as {
+        AppsAs::Categories => AppsAs::Grid,
+        AppsAs::Grid => AppsAs::List,
+        AppsAs::List => AppsAs::Categories,
+    };
+    ui.spot(vbtn, &view_txt, 8.0, Act::Set(std::rc::Rc::new(move |c| c.search.apps_as = next_mode)));
+    ui.center(&view_txt, vbtn, 12.0, 500, c.dim);
     if st.cfg.search.apps_as != AppsAs::Categories {
-        let w = ui.p.measure(AZ, 12.0, 600) + 20.0;
+        top.cut_right(6.0);
+        let w = ui.p.measure(AZ, 12.0, 600) + 18.0;
         let az = top.cut_right(w).center(w, 24.0);
         ui.spot(az, tr("Go to a letter"), 9.0, Act::Open(What::Menu(Menu::Letters))).tip = Some(tr("Go to a letter").into());
         ui.center(AZ, az, 12.0, 600, c.dim);
@@ -468,26 +493,23 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
     for row in cats.chunks(cc) {
         let band = a.cut_top(CAT_CARD_H);
         a.cut_top(CAT_GAP);
-        for (cat, card) in row.iter().zip(band.columns(cc, CAT_GAP)) {
+        for (cat, mut slot) in row.iter().zip(band.columns(cc, CAT_GAP)) {
             let open = st.open_folders.contains(cat.key);
+            let box_r = slot.cut_top(CAT_BOX_H);
+            let label_r = slot;
             if open {
-                ui.chosen(card, 14.0, 0.16);
+                ui.chosen(box_r, 14.0, 0.16);
             } else {
-                ui.plate(card, 14.0, c.card);
+                ui.plate(box_r, 14.0, c.card);
             }
-            let mut inner = card.inset(10.0, 8.0);
-            let mut foot = inner.cut_bottom(24.0);
             let label = category_label(cat.key);
-            ui.spot(foot.inset(-4.0, -2.0), label, 8.0, Act::AppFolder(cat.key.into())).role = Role::Toggle(open);
-            let count_txt = format!("{}", cat.apps.len());
-            let cw = ui.p.measure(&count_txt, 11.5, 500) + 6.0;
-            ui.right(&count_txt, foot.cut_right(cw), 11.5, 500, c.faint);
-            ui.text(label, foot, 12.5, 600, if open { c.accent } else { c.text });
+            ui.spot(label_r, label, 8.0, Act::AppFolder(cat.key.into())).role = Role::Toggle(open);
+            ui.center(label, label_r, 12.0, if open { 600 } else { 400 }, if open { c.accent } else { c.dim });
 
-            inner.cut_bottom(4.0);
+            let mut inner = box_r.inset(14.0, 10.0);
             let half_h = inner.h / 2.0;
-            let top_cells = inner.cut_top(half_h).columns(2, 4.0);
-            let bot_cells = inner.columns(2, 4.0);
+            let top_cells = inner.cut_top(half_h).columns(2, 6.0);
+            let bot_cells = inner.columns(2, 6.0);
             let cells = [top_cells[0], top_cells[1], bot_cells[0], bot_cells[1]];
             let direct = if cat.apps.len() <= 4 { cat.apps.len() } else { 3 };
             for i in 0..direct {
@@ -502,9 +524,14 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
                 let cell = cells[3];
                 let s = ui.spot(cell, label, 10.0, Act::AppFolder(cat.key.into()));
                 s.role = Role::Toggle(open);
-                s.tip = Some(label.into());
-                let rest = cat.apps[3..].iter().map(|&idx| all[idx].id.as_str());
-                folder_icon(ui, cell.center(36.0, 36.0), rest);
+                s.tip = Some(format!("{label} ({})", cat.apps.len()));
+                let cluster = cell.center(34.0, 34.0);
+                let rest: Vec<&str> = cat.apps[3..].iter().take(4).map(|&idx| all[idx].id.as_str()).collect();
+                for (j, id) in rest.iter().enumerate() {
+                    let dx = if j % 2 == 0 { -8.5 } else { 8.5 };
+                    let dy = if j < 2 { -8.5 } else { 8.5 };
+                    app_icon(ui, cluster.center(14.0, 14.0).offset(dx, dy), id);
+                }
             }
         }
         for cat in row {
