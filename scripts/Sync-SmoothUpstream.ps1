@@ -58,10 +58,16 @@ if ($RegisterTask) {
     $pwsh = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
     if (-not $pwsh) { $pwsh = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" }
     $scriptPath = $MyInvocation.MyCommand.Path
-    $argList = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -RepoDir `"$RepoDir`" -CustomBranch `"$CustomBranch`" -InstallDir `"$InstallDir`""
+    $argList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" -RepoDir `"$RepoDir`" -CustomBranch `"$CustomBranch`" -InstallDir `"$InstallDir`""
     if ($PushFork) { $argList += ' -PushFork' }
 
-    $action = New-ScheduledTaskAction -Execute $pwsh -Argument $argList -WorkingDirectory $RepoDir
+    $pyw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
+    $hiddenWrapper = Join-Path $InstallDir 'Run-Hidden.pyw'
+    if ($pyw -and (Test-Path $hiddenWrapper)) {
+        $action = New-ScheduledTaskAction -Execute $pyw -Argument "`"$hiddenWrapper`" `"$pwsh`" $argList" -WorkingDirectory $RepoDir
+    } else {
+        $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-WindowStyle Hidden $argList" -WorkingDirectory $RepoDir
+    }
     $tLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $tLogon.Delay = 'PT5M'
     $tDaily = New-ScheduledTaskTrigger -Daily -At '21:00'
