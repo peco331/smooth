@@ -28,13 +28,47 @@ const LETTER: f32 = 30.0;
 const APP: f32 = 42.0;
 const AZ: &str = "A–Z";
 
+const CAT_CARD_H: f32 = 152.0;
+const CAT_GAP: f32 = 10.0;
+
+pub fn category_label(key: &'static str) -> &'static str {
+    let zh = smooth_core::i18n::language_code().starts_with("zh");
+    if !zh {
+        return key;
+    }
+    match key {
+        "Categories" => "分类",
+        "AI & Dev" => "AI 与开发",
+        "Productivity" => "效率与办公",
+        "Social" => "社交通讯",
+        "Internet" => "网络与浏览",
+        "Media & Creative" => "影音与创意",
+        "Games" => "游戏与娱乐",
+        "System" => "系统与工具",
+        "Other" => "其他",
+        _ => key,
+    }
+}
+
 /// How many apps are next to each other, how many rows of pins there are before one has to scroll, and how many of all apps.
 fn shape(st: &State) -> (usize, usize, f32) {
     match st.cfg.search.start_size {
         StartSize::Small => (5, 2, 1.4),
-        StartSize::Normal => (6, 3, 2.4),
-        StartSize::Large => (8, 4, 3.4),
+        StartSize::Normal => (6, 3, 2.2),
+        StartSize::Large => (8, 3, 2.0),
     }
+}
+fn cat_cols(st: &State) -> usize {
+    match st.cfg.search.start_size {
+        StartSize::Small => 2,
+        StartSize::Normal => 3,
+        StartSize::Large => 4,
+    }
+}
+fn categories_of(st: &State) -> Vec<applist::Category> {
+    let all = listed(st);
+    let pairs: Vec<(&str, &str, &str)> = all.iter().map(|a| (a.name.as_str(), a.id.as_str(), a.folder.as_str())).collect();
+    applist::categories(&pairs)
 }
 /// How many pins are next to each other, in Start itself and in a folder.
 pub fn cols(st: &State, folder: bool) -> usize {
@@ -65,6 +99,7 @@ fn row_height(r: &Row) -> f32 {
 pub fn letters(st: &State) -> Vec<(char, f32)> {
     let mut y = pins_height(st, usize::MAX) + files_height(st) + HEADING;
     match st.cfg.search.apps_as {
+        AppsAs::Categories => vec![],
         AppsAs::Grid => applist::letters(listed(st).iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect(),
         AppsAs::List => {
             let mut out = vec![];
@@ -96,9 +131,29 @@ fn files_height(st: &State) -> f32 {
         n => HEADING + n.div_ceil(2) as f32 * FILE,
     }
 }
+fn categories_height(st: &State) -> f32 {
+    let cats = categories_of(st);
+    if cats.is_empty() {
+        return 0.0;
+    }
+    let cc = cat_cols(st);
+    let ac = cols(st, false);
+    let mut h = HEADING;
+    for row in cats.chunks(cc) {
+        h += CAT_CARD_H + CAT_GAP;
+        for c in row {
+            if st.open_folders.contains(c.key) {
+                let rows = c.apps.len().div_ceil(ac).max(1) as f32;
+                h += HEADER + rows * TILE + 18.0;
+            }
+        }
+    }
+    h
+}
 fn list_height(st: &State) -> f32 {
     let apps = match st.cfg.search.apps_as {
         _ if listed(st).is_empty() => 0.0,
+        AppsAs::Categories => categories_height(st),
         AppsAs::Grid => HEADING + listed(st).len().div_ceil(cols(st, false)) as f32 * TILE,
         AppsAs::List => HEADING + rows(st).iter().map(row_height).sum::<f32>(),
     };
@@ -107,7 +162,14 @@ fn list_height(st: &State) -> f32 {
 /// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
 fn shown_height(st: &State) -> f32 {
     let (_, pins, apps) = shape(st);
-    pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+    let all_h = if listed(st).is_empty() {
+        0.0
+    } else if st.cfg.search.apps_as == AppsAs::Categories {
+        HEADING + 2.0 * (CAT_CARD_H + CAT_GAP)
+    } else {
+        HEADING + apps * TILE
+    };
+    pins_height(st, pins) + files_height(st) + all_h
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -373,11 +435,16 @@ pub fn body(ui: &mut Ui) {
         return;
     }
     let mut top = a.cut_top(HEADING).inset(6.0, 0.0);
-    let w = ui.p.measure(AZ, 12.0, 600) + 20.0;
-    let az = top.cut_right(w).center(w, 24.0);
-    ui.spot(az, tr("Go to a letter"), 9.0, Act::Open(What::Menu(Menu::Letters))).tip = Some(tr("Go to a letter").into());
-    ui.center(AZ, az, 12.0, 600, c.dim);
+    if st.cfg.search.apps_as != AppsAs::Categories {
+        let w = ui.p.measure(AZ, 12.0, 600) + 20.0;
+        let az = top.cut_right(w).center(w, 24.0);
+        ui.spot(az, tr("Go to a letter"), 9.0, Act::Open(What::Menu(Menu::Letters))).tip = Some(tr("Go to a letter").into());
+        ui.center(AZ, az, 12.0, 600, c.dim);
+    }
     ui.text(tr("All apps"), top, 13.0, 600, c.dim);
+    if st.cfg.search.apps_as == AppsAs::Categories {
+        return category_grid(ui, a);
+    }
     if st.cfg.search.apps_as == AppsAs::List {
         return list(ui, a);
     }
@@ -388,6 +455,81 @@ pub fn body(ui: &mut Ui) {
             ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
             app_icon(ui, tile_icon(q), &app.id);
             tile_name(ui, r, &app.name);
+        }
+    }
+}
+
+fn category_grid(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let all = listed(st);
+    let cats = categories_of(st);
+    let cc = cat_cols(st);
+    let ac = cols(st, false);
+    for row in cats.chunks(cc) {
+        let band = a.cut_top(CAT_CARD_H);
+        a.cut_top(CAT_GAP);
+        for (cat, card) in row.iter().zip(band.columns(cc, CAT_GAP)) {
+            let open = st.open_folders.contains(cat.key);
+            if open {
+                ui.chosen(card, 14.0, 0.16);
+            } else {
+                ui.plate(card, 14.0, c.card);
+            }
+            let mut inner = card.inset(10.0, 8.0);
+            let mut foot = inner.cut_bottom(24.0);
+            let label = category_label(cat.key);
+            ui.spot(foot.inset(-4.0, -2.0), label, 8.0, Act::AppFolder(cat.key.into())).role = Role::Toggle(open);
+            let count_txt = format!("{}", cat.apps.len());
+            let cw = ui.p.measure(&count_txt, 11.5, 500) + 6.0;
+            ui.right(&count_txt, foot.cut_right(cw), 11.5, 500, c.faint);
+            ui.text(label, foot, 12.5, 600, if open { c.accent } else { c.text });
+
+            inner.cut_bottom(4.0);
+            let half_h = inner.h / 2.0;
+            let top_cells = inner.cut_top(half_h).columns(2, 4.0);
+            let bot_cells = inner.columns(2, 4.0);
+            let cells = [top_cells[0], top_cells[1], bot_cells[0], bot_cells[1]];
+            let direct = if cat.apps.len() <= 4 { cat.apps.len() } else { 3 };
+            for i in 0..direct {
+                let app = all[cat.apps[i]];
+                let cell = cells[i];
+                let s = ui.spot(cell, &app.name, 10.0, Act::Launch(app.id.clone()));
+                s.alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+                s.tip = Some(app.name.clone());
+                app_icon(ui, cell.center(34.0, 34.0), &app.id);
+            }
+            if cat.apps.len() > 4 {
+                let cell = cells[3];
+                let s = ui.spot(cell, label, 10.0, Act::AppFolder(cat.key.into()));
+                s.role = Role::Toggle(open);
+                s.tip = Some(label.into());
+                let rest = cat.apps[3..].iter().map(|&idx| all[idx].id.as_str());
+                folder_icon(ui, cell.center(36.0, 36.0), rest);
+            }
+        }
+        for cat in row {
+            if !st.open_folders.contains(cat.key) {
+                continue;
+            }
+            let app_rows = cat.apps.len().div_ceil(ac).max(1) as f32;
+            let drawer = a.cut_top(HEADER + app_rows * TILE + 8.0);
+            a.cut_top(10.0);
+            ui.plate(drawer, 14.0, c.card);
+            let mut body = drawer.inset(8.0, 4.0);
+            let mut head = body.cut_top(HEADER);
+            let label = category_label(cat.key);
+            let close_r = head.cut_right(28.0).center(24.0, 24.0);
+            ui.icon_button(close_r, g::UP, label, Act::AppFolder(cat.key.into()));
+            ui.text(&format!("{label} · {}", cat.apps.len()), head.inset(6.0, 0.0), 12.5, 600, c.accent);
+            for app_row in cat.apps.chunks(ac) {
+                for (&idx, r) in app_row.iter().zip(body.cut_top(TILE).columns(ac, 0.0)) {
+                    let app = all[idx];
+                    let q = r.inset(4.0, 3.0);
+                    ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+                    app_icon(ui, tile_icon(q), &app.id);
+                    tile_name(ui, r, &app.name);
+                }
+            }
         }
     }
 }

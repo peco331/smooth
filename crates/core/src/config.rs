@@ -163,8 +163,8 @@ impl Calendar {
 }
 choice!(Units { Celsius, Fahrenheit });
 choice!(
-    /// How Start shows all apps: as tiles, or as a list under letters.
-    AppsAs { Grid, List }
+    /// How Start shows all apps: as tiles, as a list under letters, or grouped into category cards.
+    AppsAs { Grid, List, Categories }
 );
 choice!(
     /// Where Start opens: out of the pill, in the middle of the screen, or at its button.

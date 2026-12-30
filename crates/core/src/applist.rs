@@ -82,6 +82,79 @@ pub fn homes(shortcuts: Vec<(String, Option<String>)>) -> HashMap<String, String
     out.into_iter().filter_map(|(name, folder)| Some((name, folder?))).collect()
 }
 
+/// A Windows 11-style category group of installed apps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Category {
+    pub key: &'static str,
+    pub apps: Vec<usize>,
+}
+
+fn classify(name: &str, id: &str, folder: &str) -> &'static str {
+    let n = format!("{} {} {}", name.to_lowercase(), id.to_lowercase(), folder.to_lowercase());
+    let has = |keys: &[&str]| keys.iter().any(|k| n.contains(k));
+    if has(&[
+        "claude", "codex", "antigravity", "gemini", "cursor", "visual studio", "vscode", "zcode", "opencode", "deepseek", "winc", "terminal", "powershell", "cmd", "git", "python", "rust",
+        "node", "docker", "wsl", "beyond compare", "bcompare", "cc switch", "ccswitch", "magpie", "ollama", "comfyui", "mathematica", "origin", "matlab", "code", "developer", "sdk",
+    ]) {
+        return "AI & Dev";
+    }
+    if has(&[
+        "qq", "weixin", "wechat", "微信", "telegram", "discord", "kook", "wemeet", "腾讯会议", "teams", "slack", "zoom", "skype", "feishu", "dingtalk", "钉钉", "飞书",
+    ]) {
+        return "Social";
+    }
+    if has(&[
+        "chrome", "edge", "firefox", "brave", "opera", "browser", "浏览器", "ego", "clash", "tailscale", "crossdesk", "gameviewer", "uu远程", "localsend", "remote desktop", "mstsc", "vpn",
+        "anydesk", "rustdesk", "todesk", "sunlogin", "向日葵", "rayburst", "aria2", "qbittorrent", "motrix", "fdm",
+    ]) {
+        return "Internet";
+    }
+    if has(&[
+        "steam", "minecraft", "pcl2", "mumu", "模拟器", "wuthering", "鸣潮", "genshin", "原神", "dmm", "xbox", "playstation", "epic", "ubisoft", "ea app", "battle.net", "riot", "game", "游戏",
+        "overwolf", "wegame",
+    ]) {
+        return "Games";
+    }
+    if has(&[
+        "potplayer", "mpv", "vlc", "cloudmusic", "网易云", "kugou", "酷狗", "spotify", "music", "音乐", "paint", "photoshop", "premiere", "after effects", "adobe", "blender", "obs", "shutter",
+        "parabolic", "snow shot", "picview", "formatfactory", "格式工厂", "剪映", "capcut", "ffmpeg", "audacity", "camera", "相机", "photos", "照片", "media", "视频", "截图",
+    ]) {
+        return "Media & Creative";
+    }
+    if has(&[
+        "word", "excel", "powerpoint", "office", "outlook", "onenote", "obsidian", "notion", "pdf", "sumatra", "everything", "arke", "文件管理", "ecopaste", "剪贴板", "mail", "邮箱",
+        "baidunetdisk", "百度网盘", "adrive", "阿里云盘", "onedrive", "skydrive", "calculator", "计算器", "notepad", "记事本", "calendar", "日历", "todo", "to do", "clock", "时钟", "weather",
+        "天气", "sticky", "便笺", "translate", "翻译", "snip",
+    ]) {
+        return "Productivity";
+    }
+    if has(&[
+        "settings", "设置", "control panel", "控制面板", "device manager", "设备管理器", "task manager", "任务管理器", "registry", "注册表", "services", "服务", "huorong", "火绒", "defender",
+        "security", "安全", "lghub", "logitech", "afterburner", "vgn", "atk", "hecate", "razer", "nvidia", "amd", "intel", "winrar", "nanazip", "7-zip", "wiztree", "windirstat", "cleaner",
+        "uninstall", "autohotkey", "simplewall", "unigetui", "store", "商店", "windows", "system", "系统", "smooth", "battery", "driver", "驱动", "backup", "备份", "disk", "磁盘",
+    ]) {
+        return "System";
+    }
+    "Other"
+}
+
+/// Group apps into Windows 11-style categories, preserving a stable display order and omitting empty categories.
+pub fn categories(apps: &[(&str, &str, &str)]) -> Vec<Category> {
+    const ORDER: [&str; 8] = ["AI & Dev", "Productivity", "Social", "Internet", "Media & Creative", "Games", "System", "Other"];
+    let mut buckets: HashMap<&'static str, Vec<usize>> = HashMap::new();
+    for (i, (name, id, folder)) in apps.iter().enumerate() {
+        buckets.entry(classify(name, id, folder)).or_default().push(i);
+    }
+    let mut out = vec![];
+    for &cat in &ORDER {
+        if let Some(mut v) = buckets.remove(cat) {
+            v.sort_by_cached_key(|&i| (key(apps[i].0), i));
+            out.push(Category { key: cat, apps: v });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
