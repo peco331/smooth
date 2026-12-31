@@ -995,6 +995,8 @@ pub struct SearchCfg {
     pub folders: bool,
     /// App ids that are not among them; the search still finds those.
     pub hidden: Vec<String>,
+    /// User overrides mapping app id -> category key for the Start menu category view.
+    pub app_categories: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1261,6 +1263,7 @@ impl Default for SearchCfg {
             apps_as: AppsAs::Grid,
             folders: false,
             hidden: vec![],
+            app_categories: BTreeMap::new(),
         }
     }
 }

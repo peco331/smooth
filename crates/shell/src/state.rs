@@ -78,6 +78,7 @@ pub enum Menu {
     /// An app with an icon for each window, and this one.
     One(String, isize),
     StartApp(String),
+    AppCategory(String),
     StartFolder(u32),
     /// The letters all apps begin with.
     Letters,

@@ -115,12 +115,16 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             let start = st.start_pins();
-            if let Some(f) = st.start_folder().filter(|f| f.apps.contains(id)) {
+            if let Some(f) = st.start_folder().filter(|f| f.id < super::start::CAT_FOLDER_BASE && f.apps.contains(id)) {
                 v.push(i(g::BACK, tr("Move out of folder"), Act::MoveOut(f.id, id.clone())));
             } else if let Some(next) = start.neighbour(id) {
                 // What dragging does, for the keyboard.
                 v.extend(start.folders().take(4).map(|f| i(g::FOLDER, &tr("Move to {}").replacen("{}", &f.name, 1), Act::Group(id.clone(), Tile::Folder(f.id)))));
                 v.push(i(g::ADD, &tr("New folder with {}").replacen("{}", &st.app_name(next), 1), Act::Group(id.clone(), Tile::App(next.into()))));
+            }
+            if st.cfg.search.apps_as == smooth_core::config::AppsAs::Categories {
+                let label = if smooth_core::i18n::language_code().starts_with("zh") { "移动到分类…" } else { "Move to category…" };
+                v.push(i(g::FOLDER, label, Act::Open(What::Menu(Menu::AppCategory(id.clone())))));
             }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             if st.cfg.search.all_apps && !start.contains(id) {
@@ -131,6 +135,27 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
+            }
+            v
+        }
+        Menu::AppCategory(id) => {
+            let zh = smooth_core::i18n::language_code().starts_with("zh");
+            let current = st.app(id).map(|a| smooth_core::applist::category_of(&a.name, &a.id, &a.folder, &st.cfg.search.app_categories));
+            let mut v = vec![];
+            if st.cfg.search.app_categories.contains_key(id) {
+                let k = id.clone();
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    c.search.app_categories.remove(&k);
+                }));
+                v.push(i(g::RESTART, if zh { "恢复自动分类" } else { "Automatic category" }, act));
+                v.push(None);
+            }
+            for &cat in &smooth_core::applist::CATEGORY_KEYS {
+                let k = id.clone();
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    c.search.app_categories.insert(k.clone(), cat.into());
+                }));
+                v.push(i(if current == Some(cat) { g::CHECK } else { NONE }, super::start::category_label(cat), act));
             }
             v
         }

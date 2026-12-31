@@ -123,7 +123,13 @@ fn classify(name: &str, id: &str, folder: &str) -> &'static str {
     if has(&["adobe acrobat", "acrobatreader", "acrodist", "obsidian"]) {
         return "Office";
     }
-    if has(&["lossless scaling", "magpie", "mca selector", "r2modman", "r3nzskin"]) {
+    if has(&["moonlight"]) {
+        return "Internet";
+    }
+    if has(&["magpie"]) {
+        return "Productivity";
+    }
+    if has(&["lossless scaling", "mca selector", "r2modman", "r3nzskin"]) {
         return "Games";
     }
     if has(&["mcstudio", "我的世界开发者", "metaeditor", "windows app cert kit", "application verifier", "windows kits", "nsight", "cuda", "visual profiler"]) {
@@ -257,28 +263,40 @@ fn classify(name: &str, id: &str, folder: &str) -> &'static str {
     "Other"
 }
 
+/// Stable display order for Start menu categories.
+pub const CATEGORY_KEYS: [&str; 12] = [
+    "AI",
+    "Development",
+    "Office",
+    "Productivity",
+    "Social",
+    "Internet",
+    "Creative",
+    "Media",
+    "Games",
+    "Hardware",
+    "System",
+    "Other",
+];
+
+/// Resolve an app's category key, respecting user overrides when valid.
+pub fn category_of(name: &str, id: &str, folder: &str, overrides: &std::collections::BTreeMap<String, String>) -> &'static str {
+    if let Some(custom) = overrides.get(id) {
+        if let Some(&key) = CATEGORY_KEYS.iter().find(|&&k| k == custom) {
+            return key;
+        }
+    }
+    classify(name, id, folder)
+}
+
 /// Group apps into Windows 11-style categories, preserving a stable display order and omitting empty categories.
-pub fn categories(apps: &[(&str, &str, &str)]) -> Vec<Category> {
-    const ORDER: [&str; 12] = [
-        "AI",
-        "Development",
-        "Office",
-        "Productivity",
-        "Social",
-        "Internet",
-        "Creative",
-        "Media",
-        "Games",
-        "Hardware",
-        "System",
-        "Other",
-    ];
+pub fn categories(apps: &[(&str, &str, &str)], overrides: &std::collections::BTreeMap<String, String>) -> Vec<Category> {
     let mut buckets: HashMap<&'static str, Vec<usize>> = HashMap::new();
     for (i, (name, id, folder)) in apps.iter().enumerate() {
-        buckets.entry(classify(name, id, folder)).or_default().push(i);
+        buckets.entry(category_of(name, id, folder, overrides)).or_default().push(i);
     }
     let mut out = vec![];
-    for &cat in &ORDER {
+    for &cat in &CATEGORY_KEYS {
         if let Some(mut v) = buckets.remove(cat) {
             v.sort_by_cached_key(|&i| (key(apps[i].0), i));
             out.push(Category { key: cat, apps: v });
@@ -347,10 +365,13 @@ mod tests {
             ("BatteryHub Taskbar", r"C:\BatteryHub\batteryhub-taskbar.exe", ""),
             ("Clash Verge", "io.github.clash-verge-rev.clash-verge-rev", ""),
             ("Everything", r"D:\Programs\Everything\Everything.exe", ""),
+            ("Magpie", r"D:\Programs\magpie\magpie.exe", ""),
+            ("Moonlight", r"C:\Program Files\Moonlight Game Streaming\Moonlight.exe", ""),
             ("任务管理 - Argus", "dev.argus.taskmanager", ""),
             ("QQ", r"D:\Tencent\NTQQ\QQ.exe", ""),
         ];
-        let cats = categories(&apps);
+        let empty = std::collections::BTreeMap::new();
+        let cats = categories(&apps, &empty);
         let of = |name: &str| cats.iter().find(|c| c.apps.iter().any(|&i| apps[i].0 == name)).map(|c| c.key);
         assert_eq!(of("Obsidian"), Some("Office"));
         assert_eq!(of("Adobe Acrobat"), Some("Office"));
@@ -364,8 +385,16 @@ mod tests {
         assert_eq!(of("PotPlayer 64 bit"), Some("Media"));
         assert_eq!(of("BatteryHub Taskbar"), Some("Hardware"));
         assert_eq!(of("Clash Verge"), Some("Internet"));
+        assert_eq!(of("Moonlight"), Some("Internet"));
         assert_eq!(of("Everything"), Some("Productivity"));
+        assert_eq!(of("Magpie"), Some("Productivity"));
         assert_eq!(of("任务管理 - Argus"), Some("System"));
         assert_eq!(of("QQ"), Some("Social"));
+
+        // Manual user override moves an app to another category.
+        let overrides = std::collections::BTreeMap::from([(r"D:\Programs\magpie\magpie.exe".into(), "Games".into())]);
+        let custom = categories(&apps, &overrides);
+        let of_custom = |name: &str| custom.iter().find(|c| c.apps.iter().any(|&i| apps[i].0 == name)).map(|c| c.key);
+        assert_eq!(of_custom("Magpie"), Some("Games"));
     }
 }

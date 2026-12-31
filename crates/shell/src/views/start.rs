@@ -100,7 +100,7 @@ fn cat_cols(st: &State) -> usize {
 fn categories_of(st: &State) -> Vec<applist::Category> {
     let all = listed(st);
     let pairs: Vec<(&str, &str, &str)> = all.iter().map(|a| (a.name.as_str(), a.id.as_str(), a.folder.as_str())).collect();
-    applist::categories(&pairs)
+    applist::categories(&pairs, &st.cfg.search.app_categories)
 }
 /// How many pins are next to each other, in Start itself and in a folder.
 pub fn cols(st: &State, folder: bool) -> usize {

@@ -517,6 +517,17 @@ fn parse_url_shortcut(text: &str) -> Option<(String, String, i32)> {
     }
     Some((url?, icon?, index))
 }
+fn decode_shortcut_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
 fn find_url_icon(target_url: &str) -> Option<(String, i32)> {
     fn walk(dir: &Path, depth: u32, max_depth: u32, target_url: &str) -> Option<(String, i32)> {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -530,7 +541,7 @@ fn find_url_icon(target_url: &str) -> Option<(String, i32)> {
                 }
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("url")) {
                 let Ok(bytes) = std::fs::read(&p) else { continue };
-                let text = String::from_utf8_lossy(&bytes);
+                let text = decode_shortcut_text(&bytes);
                 if let Some((u, icon, index)) = parse_url_shortcut(&text) {
                     if u.eq_ignore_ascii_case(target_url) {
                         return Some((icon, index));
@@ -1257,6 +1268,14 @@ mod tests {
         let epic = "[InternetShortcut]\nURL=com.epicgames.launcher://apps/demo?action=launch\nIconFile=D:\\Games\\Demo\\Demo.exe\nIconIndex=2\n";
         assert_eq!(
             parse_url_shortcut(epic),
+            Some(("com.epicgames.launcher://apps/demo?action=launch".into(), r"D:\Games\Demo\Demo.exe".into(), 2))
+        );
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for u in epic.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(
+            parse_url_shortcut(&decode_shortcut_text(&utf16)),
             Some(("com.epicgames.launcher://apps/demo?action=launch".into(), r"D:\Games\Demo\Demo.exe".into(), 2))
         );
         assert_eq!(parse_url_shortcut("[InternetShortcut]\nURL=https://example.com\n"), None);
