@@ -920,10 +920,7 @@ impl App {
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
             Slide::Volume => {
-                if self.st.sound.muted && v > 0.0 {
-                    let _ = self.to.audio.send(audio::Cmd::ToggleMute);
-                }
-                (self.st.sound.volume, self.st.sound.muted) = (v, false);
+                (self.st.sound.volume, self.st.sound.muted) = (v, v <= 0.001);
                 let _ = self.to.audio.send(audio::Cmd::Volume(v));
                 self.dirty |= topic::SOUND;
             }

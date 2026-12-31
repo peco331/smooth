@@ -1642,6 +1642,9 @@ impl App {
                 }
             }
             Msg::Screens(v) => {
+                for s in &v {
+                    st.initial_brightness.entry(s.monitor).or_insert(s.level);
+                }
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     st.screens = v;
                     self.dirty |= topic::SOUND;

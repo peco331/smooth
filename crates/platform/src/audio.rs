@@ -315,17 +315,28 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 }
             }
             let mut stepped = None;
-            if let Some((d, v, _)) = &open {
-                match &next {
-                    Cmd::Volume(x) => {
-                        let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
-                        let _ = v.SetMute(*x <= 0.001, std::ptr::null());
+            if let Some((d, v, _)) = &mut open {
+                let apply_volume = |d: &IMMDevice, v: &mut IAudioEndpointVolume, target: f32| {
+                    let level = target.clamp(0.0, 1.0);
+                    if v.SetMasterVolumeLevelScalar(level, std::ptr::null()).is_err() {
+                        if let Ok(fresh) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                            let _ = fresh.RegisterControlChangeNotify(&on_volume);
+                            let _ = fresh.SetMasterVolumeLevelScalar(level, std::ptr::null());
+                            *v = fresh;
+                        }
                     }
+                    let want_mute = level <= 0.001;
+                    let is_muted = v.GetMute().is_ok_and(|m| m.as_bool());
+                    if is_muted != want_mute {
+                        let _ = v.SetMute(want_mute, std::ptr::null());
+                    }
+                };
+                match &next {
+                    Cmd::Volume(x) => apply_volume(d, v, *x),
                     Cmd::Step(n) => {
                         let now = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                         let x = ((now * 100.0).round() + *n as f32) / 100.0;
-                        let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
-                        let _ = v.SetMute(x <= 0.001, std::ptr::null());
+                        apply_volume(d, v, x);
                     }
                     Cmd::Chime => {
                         if v.GetMute().is_ok_and(|m| !m.as_bool()) {

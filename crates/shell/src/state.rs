@@ -364,6 +364,7 @@ pub enum Act {
     Forget(String),
     Output(String),
     Mixer,
+    ResetBrightness(isize),
     Mute,
     MuteApp(String, bool),
     /// Mute all microphones, or none.
@@ -671,6 +672,8 @@ pub struct State {
     pub saver: u8,
     pub can_hibernate: bool,
     pub screens: Vec<os::power::Screen>,
+    /// Initial brightness observed per monitor on first probe, used by the quick-panel reset button.
+    pub initial_brightness: std::collections::HashMap<isize, f32>,
     pub mode: Option<os::power::Mode>,
     /// Whether Windows and the apps are dark.
     pub all_dark: bool,
@@ -892,6 +895,7 @@ impl State {
             saver: 0,
             can_hibernate: false,
             screens: vec![],
+            initial_brightness: std::collections::HashMap::new(),
             mode: None,
             all_dark: false,
             night: None,

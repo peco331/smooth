@@ -758,6 +758,11 @@ fn parse_batteryhub_log(text: &str) -> Vec<Bluetooth> {
         if name.is_empty() || dev_id.is_empty() {
             continue;
         }
+        // Native Windows Bluetooth + audio endpoint state is authoritative for Bluetooth devices;
+        // stale BatteryHub log lines from earlier sessions must never revive disconnected headsets.
+        if dev_id.to_ascii_lowercase().starts_with("bt:") {
+            continue;
+        }
         let connected = if details.contains("connected true") {
             true
         } else if details.contains("connected false") {
@@ -799,13 +804,12 @@ fn merge_peripherals(mut bt: Vec<Bluetooth>, extra: Vec<Bluetooth>) -> Vec<Bluet
     use smooth_core::bluetooth::DeviceKind;
     for e in extra {
         if let Some(existing) = bt.iter_mut().find(|d| d.name.eq_ignore_ascii_case(&e.name)) {
-            if existing.battery.is_none() {
+            if existing.connected && existing.battery.is_none() {
                 existing.battery = e.battery;
             }
             if existing.kind == DeviceKind::Other {
                 existing.kind = e.kind;
             }
-            existing.connected |= e.connected;
         } else {
             bt.push(e);
         }
@@ -999,6 +1003,7 @@ mod tests {
 2026-12-30 12:02:00  device Mechanical Keyboard [evision:1001]: connected true, 64%, charging false
 2026-12-30 12:03:00  device Wireless Mouse [vendor:mouse1]: connected true, 85%, charging false
 2026-12-30 12:04:00  device Studio Headset [vendor:hs1]: connected false, 40%, charging false
+2026-12-30 12:05:00  device Bluetooth Headset [bt:{11111111-2222-3333-4444-555555555555}]: connected true, 30%, charging false
 ";
         let parsed = parse_batteryhub_log(sample);
         assert_eq!(parsed.len(), 3);
@@ -1009,10 +1014,17 @@ mod tests {
         let hs = parsed.iter().find(|d| d.name == "Studio Headset").unwrap();
         assert_eq!((hs.connected, hs.battery, hs.kind), (false, Some(40), DeviceKind::Headphones));
 
-        let bt = vec![Bluetooth { name: "Wireless Mouse".into(), connected: true, battery: None, kind: DeviceKind::Other, container: 42, audio: false }];
-        let merged = merge_peripherals(bt, parsed);
-        assert_eq!(merged.len(), 3);
+        let bt = vec![
+            Bluetooth { name: "Wireless Mouse".into(), connected: true, battery: None, kind: DeviceKind::Other, container: 42, audio: false },
+            Bluetooth { name: "Offline Mouse".into(), connected: false, battery: None, kind: DeviceKind::Mouse, container: 99, audio: false },
+        ];
+        let mut extra = parsed;
+        extra.push(Bluetooth { name: "Offline Mouse".into(), connected: true, battery: Some(50), kind: DeviceKind::Mouse, container: 0, audio: false });
+        let merged = merge_peripherals(bt, extra);
+        assert_eq!(merged.len(), 4);
         let m = merged.iter().find(|d| d.name == "Wireless Mouse").unwrap();
         assert_eq!((m.container, m.battery, m.kind), (42, Some(85), DeviceKind::Mouse));
+        let off = merged.iter().find(|d| d.name == "Offline Mouse").unwrap();
+        assert_eq!((off.connected, off.battery), (false, None), "stale log must never mark an offline Bluetooth device connected");
     }
 }

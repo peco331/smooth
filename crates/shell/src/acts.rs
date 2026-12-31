@@ -606,6 +606,16 @@ impl App {
                 self.st.mixer ^= true;
                 self.dirty |= topic::SOUND;
             }
+            Act::ResetBrightness(m) => {
+                let all = self.st.cfg.quick.all_screens;
+                for x in self.st.screens.iter_mut().filter(|x| all || x.monitor == m) {
+                    if let Some(&orig) = self.st.initial_brightness.get(&x.monitor) {
+                        x.level = orig;
+                        let _ = self.to.light.send(smooth_platform::power::Cmd::Set(x.monitor, orig));
+                    }
+                }
+                self.dirty |= topic::SOUND;
+            }
             Act::Mute => {
                 self.st.sound.muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
