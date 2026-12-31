@@ -2,12 +2,16 @@
 //! device to do it, and so does this. Whatever makes no sound connects by itself when it is switched on.
 use crate::util::take;
 use windows::core::*;
+use windows::Devices::Bluetooth::BluetoothDevice;
+use windows::Devices::Enumeration::DeviceInformation;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_ContainerId;
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, PROPERTYKEY};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 /// An output or a microphone. Headphones usually have more than one.
 pub struct End {
@@ -39,6 +43,105 @@ pub fn ends() -> Vec<End> {
     all().unwrap_or_default()
 }
 
+fn parse_bt_addr(text: &str) -> Option<u64> {
+    let hex: String = text.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex.len() != 12 {
+        return None;
+    }
+    u64::from_str_radix(&hex, 16).ok()
+}
+
+fn bt_address_for_container(device: u128) -> Option<u64> {
+    if device == 0 {
+        return None;
+    }
+    const CONTAINER: &HSTRING = h!("System.Devices.Aep.ContainerId");
+    const ADDRESS: &HSTRING = h!("System.Devices.Aep.DeviceAddress");
+    let sel = BluetoothDevice::GetDeviceSelectorFromPairingState(true).ok()?;
+    let props: windows_collections::IIterable<HSTRING> = vec![CONTAINER.clone(), ADDRESS.clone()].into();
+    let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&sel, &props).ok()?.join().ok()?;
+    for d in all {
+        let Ok(p) = d.Properties() else { continue };
+        let Ok(raw_cid) = p.Lookup(CONTAINER) else { continue };
+        let Ok(cid_ref) = raw_cid.cast::<windows::Foundation::IReference<GUID>>() else { continue };
+        let Ok(cid) = cid_ref.Value() else { continue };
+        if cid.to_u128() != device {
+            continue;
+        }
+        if let Ok(raw_addr) = p.Lookup(ADDRESS) {
+            if let Ok(addr_ref) = raw_addr.cast::<windows::Foundation::IReference<HSTRING>>() {
+                if let Ok(addr_str) = addr_ref.Value() {
+                    if let Some(addr) = parse_bt_addr(&addr_str.to_string()) {
+                        return Some(addr);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Drop the underlying Bluetooth ACL link via `IOCTL_BTH_DISCONNECT_DEVICE`.
+/// Many A2DP-only speakers ignore `KSPROPERTY_ONESHOT_DISCONNECT`, leaving the audio endpoint active.
+fn disconnect_radio(addr: u64) -> bool {
+    #[repr(C)]
+    struct FindRadioParams {
+        size: u32,
+    }
+    const IOCTL_BTH_DISCONNECT_DEVICE: u32 = 0x0041_000C;
+    type FindFirst = unsafe extern "system" fn(*const FindRadioParams, *mut HANDLE) -> HANDLE;
+    type FindNext = unsafe extern "system" fn(HANDLE, *mut HANDLE) -> i32;
+    type FindClose = unsafe extern "system" fn(HANDLE) -> i32;
+
+    unsafe {
+        let Ok(dll): Result<HMODULE> = LoadLibraryExW(w!("BluetoothAPIs.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
+            return false;
+        };
+        let (Some(p_first), Some(p_next), Some(p_close)) = (
+            GetProcAddress(dll, s!("BluetoothFindFirstRadio")),
+            GetProcAddress(dll, s!("BluetoothFindNextRadio")),
+            GetProcAddress(dll, s!("BluetoothFindRadioClose")),
+        ) else {
+            return false;
+        };
+        let find_first: FindFirst = std::mem::transmute(p_first);
+        let find_next: FindNext = std::mem::transmute(p_next);
+        let find_close: FindClose = std::mem::transmute(p_close);
+
+        let params = FindRadioParams { size: size_of::<FindRadioParams>() as u32 };
+        let mut radio = HANDLE::default();
+        let h_find = find_first(&params, &mut radio);
+        if h_find.is_invalid() {
+            return false;
+        }
+        let mut disconnected = false;
+        loop {
+            if !radio.is_invalid() {
+                let mut returned = 0u32;
+                let ok = DeviceIoControl(
+                    radio,
+                    IOCTL_BTH_DISCONNECT_DEVICE,
+                    Some(&addr as *const u64 as _),
+                    size_of::<u64>() as u32,
+                    None,
+                    0,
+                    Some(&mut returned),
+                    None,
+                )
+                .is_ok();
+                disconnected |= ok;
+                let _ = CloseHandle(radio);
+                radio = HANDLE::default();
+            }
+            if find_next(h_find, &mut radio) == 0 {
+                break;
+            }
+        }
+        find_close(h_find);
+        disconnected
+    }
+}
+
 /// Ask a paired device to connect or to let go. That takes a moment, and only `ends` tells whether it has worked.
 /// `false`: nobody took the request.
 pub fn ask(device: u128, on: bool) -> bool {
@@ -53,5 +156,24 @@ pub fn ask(device: u128, on: bool) -> bool {
         };
         any |= one().is_ok();
     }
+    if !on {
+        if let Some(addr) = bt_address_for_container(device) {
+            any |= disconnect_radio(addr);
+        }
+    }
     any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_bluetooth_addresses_in_common_formats() {
+        assert_eq!(parse_bt_addr("f8:a7:63:dd:9e:76"), Some(0xF8A7_63DD_9E76));
+        assert_eq!(parse_bt_addr("F8-A7-63-DD-9E-76"), Some(0xF8A7_63DD_9E76));
+        assert_eq!(parse_bt_addr("F8A763DD9E76"), Some(0xF8A7_63DD_9E76));
+        assert_eq!(parse_bt_addr("invalid"), None);
+        assert_eq!(parse_bt_addr("1234"), None);
+    }
 }
