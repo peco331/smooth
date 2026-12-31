@@ -168,6 +168,7 @@ const TODOS: &str = "todos.json";
 const OWN: &str = "events.json";
 const STASH: &str = "stash.json";
 const SCREEN: &str = "screen.json";
+const LAUNCHES: &str = "launches.json";
 const HABITS: &str = "habits.json";
 
 /// Where the agents of a program come from.
@@ -190,6 +191,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub launches: bool,
     pub habits: bool,
 }
 
@@ -448,6 +450,7 @@ impl App {
         st.stash = store::load_with(&file(STASH), vault::unseal);
         st.stash.most = Some(st.cfg.feeds.remember);
         st.screen = store::load(&file(SCREEN));
+        st.launches = store::load(&file(LAUNCHES));
         st.habits = store::load(&file(HABITS));
         st.contrast = util::contrast();
         st.battery = power::battery();
@@ -1766,8 +1769,15 @@ impl App {
                 });
                 self.say(tr("The pins are in Start now"), "");
             }
-            Msg::Apps(v) => {
+            Msg::Apps(v, usage) => {
+                let usage_changed = st.user_assist != usage;
+                if usage_changed {
+                    st.user_assist = usage;
+                }
                 if st.apps == v {
+                    if usage_changed {
+                        self.dirty |= topic::APPS;
+                    }
                     return;
                 }
                 let gone = st.apps.iter().filter(|a| !v.iter().any(|b| b.id == a.id));
@@ -3673,6 +3683,9 @@ impl App {
         if u.screen {
             ok &= to.save(file(SCREEN), &st.screen).is_ok();
         }
+        if u.launches {
+            ok &= to.save(file(LAUNCHES), &st.launches).is_ok();
+        }
         if u.habits {
             ok &= to.save(file(HABITS), &st.habits).is_ok();
         }
@@ -3691,6 +3704,7 @@ impl App {
             Some(OWN) => u.own = true,
             Some(STASH) => u.stash = true,
             Some(SCREEN) => u.screen = true,
+            Some(LAUNCHES) => u.launches = true,
             Some(HABITS) => u.habits = true,
             _ => return,
         }

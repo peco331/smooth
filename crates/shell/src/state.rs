@@ -16,7 +16,7 @@ use smooth_core::lyrics::{self, Line};
 use smooth_core::release::{Release, Version};
 use smooth_core::start::{Folder, StartPins, Tile};
 use smooth_core::stash::{Sort, Stash};
-use smooth_core::store::{OwnEvent, ScreenTime, Todo};
+use smooth_core::store::{LaunchHistory, OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::{Aside, Task};
 use smooth_core::usage::Plan;
 use smooth_platform as os;
@@ -736,6 +736,8 @@ pub struct State {
     pub todos: Vec<Todo>,
     pub stash: Stash,
     pub screen: ScreenTime,
+    pub launches: LaunchHistory,
+    pub user_assist: smooth_core::applist::UserAssist,
     pub habits: Habits,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
@@ -938,6 +940,8 @@ impl State {
             todos: vec![],
             stash: Default::default(),
             screen: Default::default(),
+            launches: Default::default(),
+            user_assist: Default::default(),
             habits: Default::default(),
             accounts: vec![],
             found: Default::default(),

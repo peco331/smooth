@@ -14,7 +14,8 @@ use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOr
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+    RegCloseKey, RegEnumValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_BINARY, REG_NOTIFY_CHANGE_LAST_SET,
+    REG_NOTIFY_CHANGE_NAME,
 };
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
@@ -979,6 +980,79 @@ impl Drop for Source {
 
 pub(crate) fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
+}
+
+/// Read Windows Explorer's UserAssist usage counters (executable runs and shortcut launches)
+/// to seed Start menu category frecency ordering across all installed apps.
+pub fn user_assist() -> smooth_core::applist::UserAssist {
+    use smooth_core::applist::{parse_user_assist_entry, rot13, UserAssist};
+    let mut out = UserAssist::default();
+    let mut dirs: std::collections::HashMap<String, Option<PathBuf>> = Default::default();
+    let subkeys = [
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count",
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{F4E57C4B-2036-45F0-A9AB-443BCFE33D9F}\Count",
+    ];
+    for subkey in subkeys {
+        let mut h = HKEY::default();
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(subkey), Some(0), KEY_READ, &mut h) }.is_err() {
+            continue;
+        }
+        let mut name_buf = [0u16; 1024];
+        let mut data_buf = [0u8; 128];
+        for index in 0u32.. {
+            let mut name_len = name_buf.len() as u32;
+            let mut data_len = data_buf.len() as u32;
+            let mut kind = 0u32;
+            let err = unsafe {
+                RegEnumValueW(
+                    h,
+                    index,
+                    Some(PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    Some(&mut kind),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            if err == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if err.is_err() || kind != REG_BINARY.0 {
+                continue;
+            }
+            let raw = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let decoded = rot13(&raw);
+            if decoded.is_empty() || decoded.eq_ignore_ascii_case("UEME_CTLSESSION") {
+                continue;
+            }
+            let Some(entry) = parse_user_assist_entry(&data_buf[..data_len as usize]) else {
+                continue;
+            };
+            out.insert_key(&decoded, entry);
+            // Expand known-folder GUID prefixes such as `{7C5A40EF-...}\App\app.exe` so they also match `App.target`.
+            if let Some(rest) = decoded.strip_prefix('{') {
+                if let Some((guid_str, tail)) = rest.split_once("}\\") {
+                    let key = guid_str.to_lowercase();
+                    let base = dirs.entry(key).or_insert_with(|| class(guid_str).and_then(|g| known_dir(&g)));
+                    if let Some(dir) = base {
+                        let expanded = dir.join(tail);
+                        out.insert_key(&expanded.to_string_lossy(), entry);
+                    }
+                }
+            }
+            // Shortcut launches in `{F4E57C4B-...}` carry the shortcut display name as their stem.
+            if decoded.to_lowercase().ends_with(".lnk") {
+                if let Some(stem) = Path::new(&decoded).file_stem().and_then(|s| s.to_str()) {
+                    out.insert_name(stem, entry);
+                }
+            }
+        }
+        unsafe {
+            let _ = RegCloseKey(h);
+        }
+    }
+    out
 }
 fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()

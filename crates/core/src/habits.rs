@@ -73,6 +73,21 @@ impl Habits {
         }
         out
     }
+
+    /// Gentle frecency scores aggregated by lowercased target id across search habits.
+    pub fn app_scores(&self, now: i64) -> HashMap<String, f64> {
+        let mut out: HashMap<String, f64> = HashMap::new();
+        for p in &self.picks {
+            if p.what.is_empty() || p.times == 0 {
+                continue;
+            }
+            let age_days = ((now - p.last).max(0) as f64) / 86_400.0;
+            let decay = 0.5_f64.powf(age_days / 14.0);
+            let score = 0.5 * decay * (1.0 + (p.times as f64).ln_1p());
+            *out.entry(p.what.to_lowercase()).or_default() += score;
+        }
+        out
+    }
 }
 
 #[cfg(test)]

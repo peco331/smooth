@@ -102,10 +102,52 @@ fn cat_cols(st: &State) -> usize {
         StartSize::Large => 4,
     }
 }
+fn category_scores(st: &State, all: &[&smooth_platform::apps::App]) -> Vec<f64> {
+    let now = smooth_platform::util::now();
+    let launches = st.launches.frecency(now);
+    let screen = st.screen.frecency(st.today());
+    let habits = st.habits.app_scores(now);
+    let open: std::collections::HashSet<String> = st.tasks.iter().filter(|t| !t.windows.is_empty()).map(|t| t.id.to_lowercase()).collect();
+    let mut pin_bonus: std::collections::HashMap<String, f64> = Default::default();
+    for id in st.pins() {
+        pin_bonus.entry(id.to_lowercase()).and_modify(|v| *v = v.max(0.30)).or_insert(0.30);
+    }
+    for p in &st.start_pins().0 {
+        match p {
+            smooth_core::start::Pin::App(id) => {
+                pin_bonus.entry(id.to_lowercase()).and_modify(|v| *v = v.max(0.30)).or_insert(0.30);
+            }
+            smooth_core::start::Pin::Folder(f) => {
+                for id in &f.apps {
+                    pin_bonus.entry(id.to_lowercase()).and_modify(|v| *v = v.max(0.15)).or_insert(0.15);
+                }
+            }
+        }
+    }
+    all.iter()
+        .map(|app| {
+            let id_l = app.id.to_lowercase();
+            let target_l = if !app.shared && !app.target.is_empty() { Some(app.target.to_lowercase()) } else { None };
+            let target_other = target_l.as_deref().filter(|&t| t != id_l);
+            let lookup = |m: &std::collections::HashMap<String, f64>| {
+                let a = m.get(&id_l).copied().unwrap_or(0.0);
+                let b = target_other.and_then(|t| m.get(t)).copied().unwrap_or(0.0);
+                a.max(b)
+            };
+            let mut score = lookup(&launches) + lookup(&screen) + st.user_assist.score(&app.id, if app.shared { "" } else { &app.target }, &app.name, now) + habits.get(&id_l).copied().unwrap_or(0.0);
+            if open.contains(&id_l) || target_other.is_some_and(|t| open.contains(t)) {
+                score += 0.8;
+            }
+            score += pin_bonus.get(&id_l).copied().unwrap_or(0.0);
+            score
+        })
+        .collect()
+}
 fn categories_of(st: &State) -> Vec<applist::Category> {
     let all = listed(st);
     let pairs: Vec<(&str, &str, &str)> = all.iter().map(|a| (a.name.as_str(), a.id.as_str(), a.folder.as_str())).collect();
-    applist::categories(&pairs, &st.cfg.search.app_categories)
+    let scores = category_scores(st, &all);
+    applist::categories_by_usage(&pairs, &st.cfg.search.app_categories, &scores)
 }
 /// How many pins are next to each other, in Start itself and in a folder.
 pub fn cols(st: &State, folder: bool) -> usize {
@@ -169,12 +211,19 @@ fn files_height(st: &State) -> f32 {
     }
 }
 fn categories_height(st: &State) -> f32 {
-    let cats = categories_of(st);
-    if cats.is_empty() {
+    let mut mask = 0u32;
+    for app in listed(st) {
+        let cat = applist::category_of(&app.name, &app.id, &app.folder, &st.cfg.search.app_categories);
+        if let Some(idx) = applist::CATEGORY_KEYS.iter().position(|&k| k == cat) {
+            mask |= 1u32 << idx;
+        }
+    }
+    let count = mask.count_ones() as usize;
+    if count == 0 {
         return 0.0;
     }
     let cc = cat_cols(st);
-    HEADING + cats.len().div_ceil(cc) as f32 * (CAT_CARD_H + CAT_GAP)
+    HEADING + count.div_ceil(cc) as f32 * (CAT_CARD_H + CAT_GAP)
 }
 fn list_height(st: &State) -> f32 {
     let apps = match st.cfg.search.apps_as {
@@ -753,5 +802,24 @@ mod tests {
                 assert!(icons[0].bottom() < icons[2].y);
             }
         }
+    }
+
+    #[test]
+    fn categories_rank_recently_used_apps_first() {
+        let mut st = state(Config::default());
+        let mk = |name: &str, id: &str| smooth_platform::apps::App { id: id.into(), name: name.into(), ..Default::default() };
+        st.apps = vec![
+            mk("Application Verifier", "appverif"),
+            mk("Beyond Compare", "bcompare"),
+            mk("Visual Studio Code", "Microsoft.VisualStudioCode"),
+            mk("Windows Terminal", "Microsoft.WindowsTerminal"),
+        ];
+        let now = smooth_platform::util::now();
+        st.screen.add(st.today(), "Microsoft.VisualStudioCode", 120);
+        st.launches.record("Microsoft.WindowsTerminal", now);
+        let cats = categories_of(&st);
+        let dev = cats.iter().find(|c| c.key == "Development").unwrap();
+        let names: Vec<&str> = dev.apps.iter().map(|&i| st.apps[i].name.as_str()).collect();
+        assert_eq!(names, ["Windows Terminal", "Visual Studio Code", "Application Verifier", "Beyond Compare"]);
     }
 }

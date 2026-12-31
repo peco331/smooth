@@ -92,7 +92,7 @@ pub enum Msg {
     Icon(String, Option<Pixels>),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
-    Apps(Vec<os::apps::App>),
+    Apps(Vec<os::apps::App>, smooth_core::applist::UserAssist),
     /// Installed apps changed on this computer.
     AppsChanged,
     /// Something was written in our own folder, by us or by somebody else.
@@ -345,9 +345,10 @@ pub fn apps(link: &Link, folders: bool) {
             }
         }
         v.sort_by_cached_key(|a| smooth_core::search::plain(&a.name));
+        let usage = os::apps::user_assist();
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
-            link.send(Msg::Apps(v));
+            link.send(Msg::Apps(v, usage));
         }
     });
 }

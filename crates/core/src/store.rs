@@ -2,7 +2,7 @@
 use crate::date::Date;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -278,6 +278,76 @@ impl ScreenTime {
         v.truncate(n);
         v
     }
+    /// Time-decayed usage scores per lowercased app id (7-day half-life, log-damped daily duration).
+    pub fn frecency(&self, today: Date) -> HashMap<String, f64> {
+        let mut out: HashMap<String, f64> = HashMap::new();
+        let today_days = today.days();
+        for (day_key, apps) in &self.days {
+            let Some(day) = Date::parse(day_key) else { continue };
+            let age_days = (today_days - day.days()).max(0) as f64;
+            let decay = 0.5_f64.powf(age_days / 7.0);
+            for (id, &secs) in apps {
+                if secs <= 0 {
+                    continue;
+                }
+                let score = decay * (1.0 + (secs as f64 / 15.0).ln_1p());
+                *out.entry(id.to_lowercase()).or_default() += score;
+            }
+        }
+        out
+    }
+}
+
+/// Persisted launch frequency and recency for one app.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LaunchStat {
+    pub count: u32,
+    /// Unix UTC seconds of the most recent launch.
+    pub last: i64,
+}
+
+/// Apps launched directly from Smooth, persisted so Start categories reflect recent & frequent launches immediately.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LaunchHistory {
+    pub apps: BTreeMap<String, LaunchStat>,
+}
+
+const MAX_LAUNCHES: usize = 500;
+
+impl LaunchHistory {
+    pub fn record(&mut self, id: &str, now: i64) {
+        if id.is_empty() {
+            return;
+        }
+        let stat = self.apps.entry(id.to_string()).or_default();
+        stat.count = stat.count.saturating_add(1);
+        stat.last = stat.last.max(now);
+        if self.apps.len() > MAX_LAUNCHES {
+            let mut order: Vec<(i64, String)> = self.apps.iter().map(|(k, v)| (v.last, k.clone())).collect();
+            order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, old) in order.into_iter().skip(MAX_LAUNCHES) {
+                self.apps.remove(&old);
+            }
+        }
+    }
+
+    /// Time-decayed frecency scores per lowercased app id.
+    pub fn frecency(&self, now: i64) -> HashMap<String, f64> {
+        let mut out: HashMap<String, f64> = HashMap::new();
+        for (id, stat) in &self.apps {
+            if stat.count == 0 {
+                continue;
+            }
+            let age_secs = (now - stat.last).max(0) as f64;
+            let age_days = age_secs / 86_400.0;
+            let age_hours = age_secs / 3_600.0;
+            let base = 0.5_f64.powf(age_days / 7.0) * (1.5 + (stat.count as f64).ln_1p() * 1.4);
+            let fresh = 2.0 * 0.5_f64.powf(age_hours / 6.0);
+            *out.entry(id.to_lowercase()).or_default() += base + fresh;
+        }
+        out
+    }
 }
 
 /// What Claude Code told, by account; the usual one has no name and comes first.
@@ -498,5 +568,26 @@ mod tests {
         s.add(d, "Edge", 60);
         assert_eq!((s.total(d), s.top(d, 1)), (210, vec![("Edge".into(), 120)]));
         assert_eq!(s.days.len(), 1);
+        let f = s.frecency(d);
+        assert!(f["edge"] > f["notepad"] && f["notepad"] > 1.0);
+        s.add(d.add(-14), "Older", 120);
+        let f2 = s.frecency(d);
+        assert!(f2["edge"] > f2["older"] * 3.5);
+    }
+    #[test]
+    fn launch_history_tracks_recency_and_bounds_size() {
+        let mut h = LaunchHistory::default();
+        h.record("Chrome", 1_000_000);
+        h.record("Chrome", 1_000_100);
+        h.record("OldApp", 1_000_100 - 14 * 86_400);
+        h.record("", 1_000_200);
+        assert!(!h.apps.contains_key(""));
+        let scores = h.frecency(1_000_200);
+        assert!(scores["chrome"] > scores["oldapp"] * 3.0);
+        for i in 0..MAX_LAUNCHES + 25 {
+            h.record(&format!("app-{i}"), 2_000_000 + i as i64);
+        }
+        assert_eq!(h.apps.len(), MAX_LAUNCHES);
+        assert!(!h.apps.contains_key("OldApp"));
     }
 }

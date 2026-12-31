@@ -899,10 +899,18 @@ impl App {
         self.poke(&self.st.icon_of(id, w), Poke::Hop(STEP));
         wins::activate(w);
     }
+    fn record_launch(&mut self, id: &str) {
+        let base = self.st.profile(id).map_or(id, |p| p.app.as_str()).to_string();
+        self.st.launches.record(&base, util::now());
+        self.unsaved.launches = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::VIEW;
+    }
     fn launch(&mut self, id: String, admin: bool, taskbar_pin: bool) {
         self.expect();
         self.close(false);
         self.starts(&id);
+        self.record_launch(&id);
         let profile = self.st.profile(&id).cloned();
         let shortcut = taskbar_pin.then(|| smooth_core::tasks::pinned_shortcut(&id, &self.st.shortcuts).map(str::to_string)).flatten();
         util::thread("launch", move || {
@@ -919,6 +927,7 @@ impl App {
         self.expect();
         self.close(false);
         self.starts(&id);
+        self.record_launch(&id);
         let exe = self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.exe.clone()).unwrap_or_default();
         let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(&id).cloned());
         let shortcut = smooth_core::tasks::pinned_shortcut(&id, &self.st.shortcuts).map(str::to_string);
