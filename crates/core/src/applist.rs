@@ -393,8 +393,29 @@ pub fn categories(apps: &[(&str, &str, &str)], overrides: &std::collections::BTr
     categories_by_usage(apps, overrides, &[])
 }
 
-/// Group apps into Windows 11-style categories, sorting apps within each category by descending
-/// frecency score (most recently/frequently used first) with alphabetical tie-breaking.
+/// Aggregate frecency score of a category: sum of real usage scores (>= 0.5) so frequently
+/// used categories float to the top, falling back to the highest sub-threshold tie-breaker
+/// (e.g. pinned apps) only when the category has no recorded usage yet.
+fn category_score(apps: &[usize], scores: &[f64]) -> f64 {
+    let mut real = 0.0f64;
+    let mut fallback = 0.0f64;
+    for &i in apps {
+        let s = scores.get(i).copied().filter(|x| x.is_finite() && *x > 0.0).unwrap_or(0.0);
+        if s >= 0.5 {
+            real += s;
+        } else {
+            fallback = fallback.max(s);
+        }
+    }
+    if real > 0.0 {
+        real
+    } else {
+        fallback
+    }
+}
+
+/// Group apps into Windows 11-style categories, sorting both category cards (keeping `"Other"` last)
+/// and apps within each category by descending frecency score with stable/alphabetical tie-breaking.
 pub fn categories_by_usage(
     apps: &[(&str, &str, &str)],
     overrides: &std::collections::BTreeMap<String, String>,
@@ -404,8 +425,8 @@ pub fn categories_by_usage(
     for (i, (name, id, folder)) in apps.iter().enumerate() {
         buckets.entry(category_of(name, id, folder, overrides)).or_default().push(i);
     }
-    let mut out = vec![];
-    for &cat in &CATEGORY_KEYS {
+    let mut ranked: Vec<(bool, f64, usize, Category)> = vec![];
+    for (order, &cat) in CATEGORY_KEYS.iter().enumerate() {
         if let Some(mut v) = buckets.remove(cat) {
             v.sort_by(|&a, &b| {
                 let sa = scores.get(a).copied().filter(|x| x.is_finite()).unwrap_or(0.0);
@@ -414,10 +435,12 @@ pub fn categories_by_usage(
                     .then_with(|| key(apps[a].0).cmp(&key(apps[b].0)))
                     .then_with(|| a.cmp(&b))
             });
-            out.push(Category { key: cat, apps: v });
+            let cat_score = category_score(&v, scores);
+            ranked.push((cat == "Other", cat_score, order, Category { key: cat, apps: v }));
         }
     }
-    out
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+    ranked.into_iter().map(|(_, _, _, cat)| cat).collect()
 }
 
 #[cfg(test)]
@@ -528,6 +551,23 @@ mod tests {
         assert_eq!(cats.len(), 1);
         let names: Vec<&str> = cats[0].apps.iter().map(|&i| apps[i].0).collect();
         assert_eq!(names, ["Windows Terminal", "Visual Studio Code", "Application Verifier", "Beyond Compare", "Git Bash"]);
+    }
+
+    #[test]
+    fn category_cards_sort_by_usage_keeping_other_last() {
+        let apps = [
+            ("Claude", "AnthropicPBC.Claude!Claude", ""),
+            ("QQ", r"D:\Tencent\NTQQ\QQ.exe", ""),
+            ("Google Chrome", "Chrome", ""),
+            ("Custom Mystery App", "mystery.app", ""),
+            ("Visual Studio Code", "Microsoft.VisualStudioCode", ""),
+        ];
+        // Social > Internet > Development (pin-only 0.30) > AI (0.0); Other stays last despite high score.
+        let scores = [0.0, 9.0, 5.0, 20.0, 0.30];
+        let empty = std::collections::BTreeMap::new();
+        let cats = categories_by_usage(&apps, &empty, &scores);
+        let keys: Vec<&str> = cats.iter().map(|c| c.key).collect();
+        assert_eq!(keys, ["Social", "Internet", "Development", "AI", "Other"]);
     }
 
     #[test]
