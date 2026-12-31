@@ -986,9 +986,9 @@ pub struct SearchCfg {
     pub windows_start: bool,
     pub start_at: StartAt,
     pub start_size: StartSize,
-    /// Width multiplier for the Start menu panel (`0.75`..=`1.30`).
+    /// Width multiplier for the Start menu panel (`0.65`..=`1.50`).
     pub start_width: f32,
-    /// Height multiplier for the Start menu panel (`0.70`..=`1.60`).
+    /// Height multiplier for the Start menu panel (`0.60`..=`1.80`).
     pub start_height: f32,
     pub pinned: bool,
     pub recent: bool,
@@ -1254,10 +1254,10 @@ impl Default for WeatherCfg {
     }
 }
 impl SearchCfg {
-    pub const START_WIDTH_MIN: f32 = 0.75;
-    pub const START_WIDTH_MAX: f32 = 1.30;
-    pub const START_HEIGHT_MIN: f32 = 0.70;
-    pub const START_HEIGHT_MAX: f32 = 1.60;
+    pub const START_WIDTH_MIN: f32 = 0.65;
+    pub const START_WIDTH_MAX: f32 = 1.50;
+    pub const START_HEIGHT_MIN: f32 = 0.60;
+    pub const START_HEIGHT_MAX: f32 = 1.80;
 }
 impl Default for SearchCfg {
     fn default() -> Self {

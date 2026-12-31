@@ -69,6 +69,45 @@ pub enum Grab {
     Beside,
     /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
     Sheet((f32, f32), (f32, f32)),
+    /// Dragging an edge or corner of the Start menu panel to resize its width/height ratio directly.
+    ResizeStart {
+        edge: (i8, i8),
+        from: (f32, f32),
+        base_w: f32,
+        base_h: f32,
+        start_w: f32,
+        start_h: f32,
+        scale_x: f32,
+        scale_y: f32,
+    },
+}
+
+/// Detect which outer border edge/corner of `r` contains `(x, y)` for direct panel resizing.
+fn resize_edge(r: Rect, x: f32, y: f32) -> Option<(i8, i8)> {
+    if !r.contains(x, y) {
+        return None;
+    }
+    const EDGE: f32 = 10.0;
+    const CORNER: f32 = 18.0;
+    let (dl, dr, dt, db) = (x - r.x, r.right() - x, y - r.y, r.bottom() - y);
+    let cx = if dl <= CORNER { -1 } else if dr <= CORNER { 1 } else { 0 };
+    let cy = if dt <= CORNER { -1 } else if db <= CORNER { 1 } else { 0 };
+    if cx != 0 && cy != 0 {
+        return Some((cx, cy));
+    }
+    let ex = if dl <= EDGE { -1 } else if dr <= EDGE { 1 } else { 0 };
+    let ey = if dt <= EDGE { -1 } else if db <= EDGE { 1 } else { 0 };
+    ((ex, ey) != (0, 0)).then_some((ex, ey))
+}
+
+fn resize_cursor(edge: (i8, i8)) -> win::Cursor {
+    match edge {
+        (0, -1 | 1) => win::Cursor::SizeNS,
+        (-1 | 1, 0) => win::Cursor::SizeWE,
+        (-1, -1) | (1, 1) => win::Cursor::SizeNWSE,
+        (1, -1) | (-1, 1) => win::Cursor::SizeNESW,
+        _ => win::Cursor::Arrow,
+    }
 }
 
 /// Where something from another program can go when it rests on something of the bar.
@@ -295,6 +334,31 @@ impl App {
                 let by = (was.0 + x - from.0, was.1 + y - from.1);
                 self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, by);
             }
+            Grab::ResizeStart { edge, from, base_w, base_h, start_w, start_h, scale_x, scale_y } => {
+                let (edge, from, base_w, base_h, start_w, start_h, scale_x, scale_y) = (*edge, *from, *base_w, *base_h, *start_w, *start_h, *scale_x, *scale_y);
+                let new_w = if edge.0 != 0 {
+                    let dw = (x - from.0) * edge.0 as f32 * scale_x;
+                    let raw = (start_w * base_w + dw) / base_w;
+                    Some((raw.clamp(smooth_core::config::SearchCfg::START_WIDTH_MIN, smooth_core::config::SearchCfg::START_WIDTH_MAX) * 100.0).round() / 100.0)
+                } else {
+                    None
+                };
+                let new_h = if edge.1 != 0 {
+                    let dh = (y - from.1) * edge.1 as f32 * scale_y;
+                    let raw = (start_h * base_h + dh) / base_h;
+                    Some((raw.clamp(smooth_core::config::SearchCfg::START_HEIGHT_MIN, smooth_core::config::SearchCfg::START_HEIGHT_MAX) * 100.0).round() / 100.0)
+                } else {
+                    None
+                };
+                self.set(|c| {
+                    if let Some(w) = new_w {
+                        c.search.start_width = w;
+                    }
+                    if let Some(h) = new_h {
+                        c.search.start_height = h;
+                    }
+                });
+            }
         }
     }
 
@@ -408,7 +472,16 @@ impl App {
         }
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         self.point_at_tray(n, hit, at);
+        let resize_cur = hit
+            .and_then(|(_, s, _)| at.and_then(|(x, y)| self.start_resize_edge(n, s, x, y)))
+            .map(resize_cursor);
         if hit == self.hover {
+            if let Some(c) = resize_cur {
+                win::set_cursor(c);
+            } else {
+                let over_field = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).is_some_and(|(s, _)| s.role == Role::Field);
+                win::set_cursor(if over_field { win::Cursor::Text } else { win::Cursor::Arrow });
+            }
             if let (true, Some(at)) = (over_apps, at) {
                 self.screens[n].lens_to(at);
             }
@@ -438,7 +511,8 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
+        let cursor = resize_cur.unwrap_or_else(|| if spot.as_ref().is_some_and(|s| s.role == Role::Field) { win::Cursor::Text } else { win::Cursor::Arrow });
+        win::set_cursor(cursor);
         // Pointing chooses in the switcher only after the cursor has moved.
         if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
             let over = spot.as_ref().and_then(|s| window_of(&s.act));
@@ -689,6 +763,38 @@ impl App {
             }
             return;
         };
+        if let Some(edge) = self.start_resize_edge(n, slot, x, y) {
+            if button == Button::Left {
+                let (base_w, base_h) = crate::views::start::base_dimensions(&self.st);
+                let s = self.screens[n].surface(slot).unwrap();
+                let ctx = self.screens[n].ctx;
+                let centered_x = s.rect.x > 20.0 && s.rect.right() < ctx.w - 20.0;
+                let centered_y = self.st.cfg.search.start_at == smooth_core::config::StartAt::Middle;
+                win::capture(Some(h));
+                win::set_cursor(resize_cursor(edge));
+                self.grab = Grab::ResizeStart {
+                    edge,
+                    from: (x, y),
+                    base_w,
+                    base_h,
+                    start_w: self.st.cfg.search.start_width,
+                    start_h: self.st.cfg.search.start_height,
+                    scale_x: if centered_x { 2.0 } else { 1.0 },
+                    scale_y: if centered_y { 2.0 } else { 1.0 },
+                };
+                return;
+            }
+            if button == Button::Right {
+                self.set(|c| {
+                    c.search.start_width = 1.0;
+                    c.search.start_height = 1.0;
+                });
+                let zh = smooth_core::i18n::language_code().starts_with("zh");
+                let msg = if zh { "开始菜单大小已恢复默认" } else { "Start size reset to default" };
+                self.hint(g::RESTART, msg, "");
+                return;
+            }
+        }
         if let Some(d) = self.screens[n].edge(slot, x, y).filter(|_| button == Button::Left) {
             win::capture(Some(h));
             self.grab = Grab::Scroll(slot, d);
@@ -904,8 +1010,20 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Tray => self.drop_tray(true),
+            Grab::ResizeStart { .. } => win::set_cursor(win::Cursor::Arrow),
             Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
         }
+    }
+
+    fn start_resize_edge(&self, n: usize, slot: Slot, x: f32, y: f32) -> Option<(i8, i8)> {
+        if self.shown.menu.is_some() || self.st.start_folder.is_some() || !self.st.draft(Field::Search).trim().is_empty() {
+            return None;
+        }
+        let s = self.screens[n].surface(slot)?;
+        if s.what != What::Start {
+            return None;
+        }
+        resize_edge(s.rect, x, y)
     }
 
     /// Whether that slider fills up from the right. A song runs from left to right in every language.
@@ -2514,5 +2632,20 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+    #[test]
+    fn start_resize_edge_detects_sides_and_corners() {
+        let r = rect(100.0, 200.0, 800.0, 600.0);
+        assert_eq!(resize_edge(r, 500.0, 500.0), None);
+        assert_eq!(resize_edge(r, 50.0, 500.0), None);
+        assert_eq!(resize_edge(r, 105.0, 500.0), Some((-1, 0)));
+        assert_eq!(resize_edge(r, 895.0, 500.0), Some((1, 0)));
+        assert_eq!(resize_edge(r, 500.0, 205.0), Some((0, -1)));
+        assert_eq!(resize_edge(r, 500.0, 795.0), Some((0, 1)));
+        assert_eq!(resize_edge(r, 112.0, 212.0), Some((-1, -1)));
+        assert_eq!(resize_edge(r, 888.0, 212.0), Some((1, -1)));
+        assert_eq!(resize_edge(r, 112.0, 788.0), Some((-1, 1)));
+        assert_eq!(resize_edge(r, 888.0, 788.0), Some((1, 1)));
+        assert_eq!(resize_edge(r, 125.0, 225.0), None, "inside 24px content padding stays untouched");
     }
 }

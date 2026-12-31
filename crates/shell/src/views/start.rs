@@ -207,6 +207,11 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     }
     rest(st, ctx)
 }
+/// Unscaled Start menu width and body height used as the baseline for `start_width` / `start_height`.
+pub fn base_dimensions(st: &State) -> (f32, f32) {
+    (2.0 * PAD + shape(st).0 as f32 * COLUMN, shown_height(st).max(120.0))
+}
+
 /// While nothing is looked for.
 fn rest(st: &State, ctx: Ctx) -> (f32, f32) {
     let ws = if st.cfg.search.start_width.is_finite() {
@@ -219,10 +224,11 @@ fn rest(st: &State, ctx: Ctx) -> (f32, f32) {
     } else {
         1.0
     };
-    let w = (2.0 * PAD + shape(st).0 as f32 * COLUMN) * ws;
+    let (base_w, base_h) = base_dimensions(st);
+    let w = base_w * ws;
     // In the middle of the screen it leaves the bar alone.
     let room = ctx.h - if st.cfg.search.start_at == StartAt::Middle { (2.0 * crate::layout::strip(st)).max(120.0) } else { 24.0 };
-    let h = PAD + 48.0 + 12.0 + shown_height(st) * hs + 10.0 + 40.0 + PAD;
+    let h = PAD + 48.0 + 12.0 + base_h * hs + 10.0 + 40.0 + PAD;
     (w.min(ctx.w - 24.0).max(480.0f32.min(ctx.w - 24.0)), h.min(room).max(360.0f32.min(room)))
 }
 /// Where it is in the middle of the screen. The field stays where it is when typing turns Start into search.
