@@ -177,6 +177,7 @@ pub fn installed() -> Vec<App> {
     let mut v = read().unwrap_or_default();
     // Manuals, web links, and dead shortcuts whose target no longer exists only get in the way.
     v.retain(|(a, _)| keep_installed(a));
+    let mut v = dedup_installed(v);
     v.extend(new_ones(&v, on_desktop()));
     let mut v = own_targets(v);
     let entries = Entries::new(entries());
@@ -193,6 +194,29 @@ pub fn installed() -> Vec<App> {
     }
     with_explorer(v)
 }
+/// Collapse duplicate `shell:AppsFolder` entries that share the same display name and executable target
+/// without launch arguments (e.g., user vs. all-users Start menu shortcuts where one carries an AUMID
+/// and the other uses the raw executable path). Prefer the direct executable-path id so existing taskbar
+/// pins, tray pairings, and screen-time records stay intact regardless of enumeration order.
+fn dedup_installed(v: Vec<(App, bool)>) -> Vec<(App, bool)> {
+    let mut out: Vec<(App, bool)> = Vec::with_capacity(v.len());
+    let mut seen: std::collections::HashMap<(String, String), usize> = Default::default();
+    for (app, args) in v {
+        if !args && !app.target.is_empty() {
+            let key = (app.name.trim().to_lowercase(), app.target.to_lowercase());
+            if let Some(&idx) = seen.get(&key) {
+                if !out[idx].0.id.eq_ignore_ascii_case(&out[idx].0.target) && app.id.eq_ignore_ascii_case(&app.target) {
+                    out[idx] = (app, false);
+                }
+                continue;
+            }
+            seen.insert(key, out.len());
+        }
+        out.push((app, args));
+    }
+    out
+}
+
 /// Filter out manuals, web links, uninstallers, directory shortcuts, and broken shortcuts whose local target file no longer exists.
 fn keep_installed(a: &App) -> bool {
     let t = a.target.to_lowercase();
@@ -1331,6 +1355,20 @@ mod tests {
         assert!(is_direct_path(&exe));
         assert!(!is_direct_path(&missing), "moved portable app id falls back to AppsFolder");
         assert!(!is_direct_path("Vendor.Pkg_123!App"));
+
+        // Duplicate Start Menu shortcuts for the same exe (AUMID vs direct path) collapse into one,
+        // deterministically keeping the direct executable path id regardless of enumeration order.
+        let deduped = dedup_installed(vec![
+            (App { id: "QQ".into(), name: "QQ".into(), target: r"D:\Tencent\NTQQ\QQ.exe".into(), ..Default::default() }, false),
+            (App { id: r"D:\Tencent\NTQQ\QQ.exe".into(), name: "QQ".into(), target: r"D:\Tencent\NTQQ\QQ.exe".into(), ..Default::default() }, false),
+            (App { id: "Telegram.TelegramDesktop".into(), name: "Telegram".into(), target: r"D:\Telegram Desktop\Telegram.exe".into(), ..Default::default() }, false),
+            (App { id: r"D:\Telegram Desktop\Telegram.exe".into(), name: "Telegram".into(), target: r"D:\Telegram Desktop\Telegram.exe".into(), ..Default::default() }, false),
+            // Shortcuts with distinct arguments or names stay separate.
+            (App { id: "a1".into(), name: "Game".into(), target: r"D:\Launcher.exe".into(), ..Default::default() }, true),
+            (App { id: "a2".into(), name: "Game".into(), target: r"D:\Launcher.exe".into(), ..Default::default() }, true),
+        ]);
+        let ids: Vec<&str> = deduped.iter().map(|(a, _)| a.id.as_str()).collect();
+        assert_eq!(ids, [r"D:\Tencent\NTQQ\QQ.exe", r"D:\Telegram Desktop\Telegram.exe", "a1", "a2"]);
     }
     #[test]
     fn parses_url_shortcut_icon_fields() {
