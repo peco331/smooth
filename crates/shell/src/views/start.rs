@@ -54,13 +54,17 @@ pub fn category_label(key: &'static str) -> &'static str {
     }
     match key {
         "Categories" => "分类",
-        "AI & Dev" => "AI 与开发",
-        "Productivity" => "效率与办公",
+        "AI" => "AI 工具",
+        "Development" => "开发工具",
+        "Office" => "办公与文档",
+        "Productivity" => "效率与文件",
         "Social" => "社交通讯",
-        "Internet" => "网络与浏览",
-        "Media & Creative" => "影音与创意",
-        "Games" => "游戏与娱乐",
-        "System" => "系统与工具",
+        "Internet" => "网络与远程",
+        "Creative" => "创意与设计",
+        "Media" => "影音与娱乐",
+        "Games" => "游戏与启动器",
+        "Hardware" => "硬件与外设",
+        "System" => "系统与安全",
         "Other" => "其他",
         _ => key,
     }

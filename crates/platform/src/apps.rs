@@ -411,6 +411,11 @@ pub fn icon(id: &str, px: i32, light: bool) -> Option<Pixels> {
     if let Some(app) = id.strip_prefix(STEAM) {
         return steam_icon(app, px);
     }
+    if id.contains("://") {
+        if let Some(p) = url_shortcut_icon(id, px) {
+            return Some(p);
+        }
+    }
     if let Some(p) = bare(id, px, light) {
         return Some(image::trim(p));
     }
@@ -475,6 +480,79 @@ fn in_file(path: impl Param<PCWSTR>, index: i32, px: i32) -> Option<Pixels> {
 /// Extract an icon from a resource file (`.dll`, `.exe`, `.ico`) at `index`.
 pub fn icon_from_file(path: &str, index: i32, px: i32) -> Option<Pixels> {
     in_file(&HSTRING::from(path), index, px).map(image::trim)
+}
+/// Resolve the icon for a custom-protocol `.url` shortcut (e.g. Epic Games, FeverGames, DMM)
+/// whose `shell:AppsFolder` item only yields a generic blank document icon.
+fn url_shortcut_icon(url: &str, px: i32) -> Option<Pixels> {
+    let (file, index) = find_url_icon(url)?;
+    let normalized = file.replace('/', "\\");
+    let mut expanded = vec![0u16; 32_768];
+    let n = unsafe { ExpandEnvironmentStringsW(&HSTRING::from(&normalized), Some(&mut expanded)) };
+    let path = if n > 0 { crate::util::text(&expanded) } else { normalized };
+    if !Path::new(&path).is_file() {
+        return None;
+    }
+    let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp") {
+        return image::load(&path, px as u32).ok().map(image::trim);
+    }
+    icon_from_file(&path, index, px)
+}
+fn parse_url_shortcut(text: &str) -> Option<(String, String, i32)> {
+    let (mut url, mut icon, mut index) = (None, None, 0i32);
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim();
+        let v = v.trim();
+        if k.eq_ignore_ascii_case("URL") && !v.is_empty() {
+            url = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("IconFile") && !v.is_empty() {
+            icon = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("IconIndex") {
+            if let Ok(i) = v.parse::<i32>() {
+                index = i;
+            }
+        }
+    }
+    Some((url?, icon?, index))
+}
+fn find_url_icon(target_url: &str) -> Option<(String, i32)> {
+    fn walk(dir: &Path, depth: u32, max_depth: u32, target_url: &str) -> Option<(String, i32)> {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                if depth < max_depth {
+                    if let Some(found) = walk(&p, depth + 1, max_depth, target_url) {
+                        return Some(found);
+                    }
+                }
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("url")) {
+                let Ok(bytes) = std::fs::read(&p) else { continue };
+                let text = String::from_utf8_lossy(&bytes);
+                if let Some((u, icon, index)) = parse_url_shortcut(&text) {
+                    if u.eq_ignore_ascii_case(target_url) {
+                        return Some((icon, index));
+                    }
+                }
+            }
+        }
+        None
+    }
+    for (folder, max_depth) in [
+        (&FOLDERID_Programs, 3),
+        (&FOLDERID_CommonPrograms, 3),
+        (&FOLDERID_Desktop, 0),
+        (&FOLDERID_PublicDesktop, 0),
+    ] {
+        if let Some(root) = known_dir(folder) {
+            if let Some(found) = walk(&root, 0, max_depth, target_url) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 /// A small preview of a file: the picture itself, a page, a video frame, or else its icon.
 pub fn preview(path: &str, px: i32) -> Option<Pixels> {
@@ -1168,5 +1246,19 @@ mod tests {
         assert!(is_direct_path(&exe));
         assert!(!is_direct_path(&missing), "moved portable app id falls back to AppsFolder");
         assert!(!is_direct_path("Vendor.Pkg_123!App"));
+    }
+    #[test]
+    fn parses_url_shortcut_icon_fields() {
+        let fg = "[InternetShortcut]\r\nIconIndex=0\r\nURL=fevergames://mygame/?gameId=1\r\nIconFile=C:/Users/demo/icon/1.ico\r\n";
+        assert_eq!(
+            parse_url_shortcut(fg),
+            Some(("fevergames://mygame/?gameId=1".into(), "C:/Users/demo/icon/1.ico".into(), 0))
+        );
+        let epic = "[InternetShortcut]\nURL=com.epicgames.launcher://apps/demo?action=launch\nIconFile=D:\\Games\\Demo\\Demo.exe\nIconIndex=2\n";
+        assert_eq!(
+            parse_url_shortcut(epic),
+            Some(("com.epicgames.launcher://apps/demo?action=launch".into(), r"D:\Games\Demo\Demo.exe".into(), 2))
+        );
+        assert_eq!(parse_url_shortcut("[InternetShortcut]\nURL=https://example.com\n"), None);
     }
 }
