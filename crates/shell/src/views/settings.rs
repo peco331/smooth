@@ -455,6 +455,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.windows_start",
             "search.start_at",
             "search.start_size",
+            "search.start_width",
+            "search.start_height",
             "search.pinned",
             "search.recent",
             "search.places",
@@ -1072,6 +1074,21 @@ fn search(l: &mut List) {
     let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
     l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
     l.pick(tr("Size of Start"), "", picks!(cfg.search.start_size, search.start_size; tr("Small") => StartSize::Small, tr("Normal") => StartSize::Normal, tr("Large") => StartSize::Large));
+    let zh = smooth_core::i18n::language_code().starts_with("zh");
+    let sw = cfg.search.start_width.clamp(smooth_core::config::SearchCfg::START_WIDTH_MIN, smooth_core::config::SearchCfg::START_WIDTH_MAX);
+    l.amount(
+        if zh { "开始菜单宽度" } else { "Start width" },
+        &format!("{}%", (sw * 100.0).round() as u32),
+        (sw - smooth_core::config::SearchCfg::START_WIDTH_MIN) / (smooth_core::config::SearchCfg::START_WIDTH_MAX - smooth_core::config::SearchCfg::START_WIDTH_MIN),
+        Slide::StartWidth,
+    );
+    let sh = cfg.search.start_height.clamp(smooth_core::config::SearchCfg::START_HEIGHT_MIN, smooth_core::config::SearchCfg::START_HEIGHT_MAX);
+    l.amount(
+        if zh { "开始菜单高度" } else { "Start height" },
+        &format!("{}%", (sh * 100.0).round() as u32),
+        (sh - smooth_core::config::SearchCfg::START_HEIGHT_MIN) / (smooth_core::config::SearchCfg::START_HEIGHT_MAX - smooth_core::config::SearchCfg::START_HEIGHT_MIN),
+        Slide::StartHeight,
+    );
     l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
     if cfg.search.pinned {
         l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);

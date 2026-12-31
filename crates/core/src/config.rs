@@ -984,6 +984,10 @@ pub struct SearchCfg {
     pub windows_start: bool,
     pub start_at: StartAt,
     pub start_size: StartSize,
+    /// Width multiplier for the Start menu panel (`0.75`..=`1.30`).
+    pub start_width: f32,
+    /// Height multiplier for the Start menu panel (`0.70`..=`1.60`).
+    pub start_height: f32,
     pub pinned: bool,
     pub recent: bool,
     /// Buttons for the user's own folders at the bottom of Start.
@@ -1246,6 +1250,12 @@ impl Default for WeatherCfg {
         Self { town: None, units: Units::Celsius, air: false }
     }
 }
+impl SearchCfg {
+    pub const START_WIDTH_MIN: f32 = 0.75;
+    pub const START_WIDTH_MAX: f32 = 1.30;
+    pub const START_HEIGHT_MIN: f32 = 0.70;
+    pub const START_HEIGHT_MAX: f32 = 1.60;
+}
 impl Default for SearchCfg {
     fn default() -> Self {
         Self {
@@ -1256,6 +1266,8 @@ impl Default for SearchCfg {
             windows_start: false,
             start_at: StartAt::Pill,
             start_size: StartSize::Normal,
+            start_width: 1.0,
+            start_height: 1.0,
             pinned: true,
             recent: true,
             places: false,

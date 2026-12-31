@@ -960,6 +960,16 @@ impl App {
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::StartWidth => self.set(|c| {
+                let raw = smooth_core::config::SearchCfg::START_WIDTH_MIN
+                    + (smooth_core::config::SearchCfg::START_WIDTH_MAX - smooth_core::config::SearchCfg::START_WIDTH_MIN) * v;
+                c.search.start_width = (raw * 20.0).round() / 20.0;
+            }),
+            Slide::StartHeight => self.set(|c| {
+                let raw = smooth_core::config::SearchCfg::START_HEIGHT_MIN
+                    + (smooth_core::config::SearchCfg::START_HEIGHT_MAX - smooth_core::config::SearchCfg::START_HEIGHT_MIN) * v;
+                c.search.start_height = (raw * 20.0).round() / 20.0;
+            }),
         }
     }
     fn slide_end(&mut self, s: &Slide) {

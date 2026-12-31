@@ -186,7 +186,7 @@ fn shown_height(st: &State) -> f32 {
     let all_h = if listed(st).is_empty() {
         0.0
     } else if st.cfg.search.apps_as == AppsAs::Categories {
-        HEADING + 1.35 * (CAT_CARD_H + CAT_GAP)
+        HEADING + 2.05 * (CAT_CARD_H + CAT_GAP)
     } else {
         HEADING + apps * TILE
     };
@@ -204,10 +204,21 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 }
 /// While nothing is looked for.
 fn rest(st: &State, ctx: Ctx) -> (f32, f32) {
-    let w = 2.0 * PAD + shape(st).0 as f32 * COLUMN;
+    let ws = if st.cfg.search.start_width.is_finite() {
+        st.cfg.search.start_width.clamp(smooth_core::config::SearchCfg::START_WIDTH_MIN, smooth_core::config::SearchCfg::START_WIDTH_MAX)
+    } else {
+        1.0
+    };
+    let hs = if st.cfg.search.start_height.is_finite() {
+        st.cfg.search.start_height.clamp(smooth_core::config::SearchCfg::START_HEIGHT_MIN, smooth_core::config::SearchCfg::START_HEIGHT_MAX)
+    } else {
+        1.0
+    };
+    let w = (2.0 * PAD + shape(st).0 as f32 * COLUMN) * ws;
     // In the middle of the screen it leaves the bar alone.
     let room = ctx.h - if st.cfg.search.start_at == StartAt::Middle { (2.0 * crate::layout::strip(st)).max(120.0) } else { 24.0 };
-    (w.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + shown_height(st) + 10.0 + 40.0 + PAD).min(room))
+    let h = PAD + 48.0 + 12.0 + shown_height(st) * hs + 10.0 + 40.0 + PAD;
+    (w.min(ctx.w - 24.0).max(480.0f32.min(ctx.w - 24.0)), h.min(room).max(360.0f32.min(room)))
 }
 /// Where it is in the middle of the screen. The field stays where it is when typing turns Start into search.
 pub fn middle(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
