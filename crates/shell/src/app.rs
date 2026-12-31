@@ -3497,6 +3497,9 @@ impl App {
             return;
         }
         self.unsaved.config = true;
+        if self.st.start_folder.is_some() && self.st.start_folder().is_none() {
+            self.show_folder(None);
+        }
         self.after(Tick::Save, 400);
         if was.look != now.look || was.general.language != now.general.language || was.bar.round_icons != now.bar.round_icons {
             if was.look.font != now.look.font {

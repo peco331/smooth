@@ -35,11 +35,16 @@ const CAT_CARD_H: f32 = CAT_BOX_H + CAT_LABEL_H;
 const CAT_GAP: f32 = 14.0;
 const CAT_SHEET_COLS: usize = 5;
 
+fn category_id(key: &str) -> Option<u32> {
+    applist::CATEGORY_KEYS.iter().position(|&k| k == key).map(|idx| CAT_FOLDER_BASE + idx as u32)
+}
+
 pub fn category_folder(st: &State, id: u32) -> Option<smooth_core::start::Folder> {
     let idx = id.checked_sub(CAT_FOLDER_BASE)? as usize;
+    let key = *applist::CATEGORY_KEYS.get(idx)?;
     let all = listed(st);
     let cats = categories_of(st);
-    let cat = cats.get(idx)?;
+    let cat = cats.into_iter().find(|c| c.key == key)?;
     Some(smooth_core::start::Folder {
         id,
         name: category_label(cat.key).into(),
@@ -527,11 +532,11 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
     let all = listed(st);
     let cats = categories_of(st);
     let cc = cat_cols(st);
-    for (row_idx, row) in cats.chunks(cc).enumerate() {
+    for row in cats.chunks(cc) {
         let band = a.cut_top(CAT_CARD_H);
         a.cut_top(CAT_GAP);
-        for (col_idx, (cat, mut slot)) in row.iter().zip(band.columns(cc, CAT_GAP)).enumerate() {
-            let folder_id = CAT_FOLDER_BASE + (row_idx * cc + col_idx) as u32;
+        for (cat, mut slot) in row.iter().zip(band.columns(cc, CAT_GAP)) {
+            let folder_id = category_id(cat.key).unwrap_or(CAT_FOLDER_BASE);
             let open = st.start_folder == Some(folder_id);
             let box_r = slot.cut_top(CAT_BOX_H);
             let label_r = slot;
@@ -541,6 +546,10 @@ fn category_grid(ui: &mut Ui, mut a: Rect) {
                 ui.plate(box_r, 14.0, c.card);
             }
             let label = category_label(cat.key);
+            // Clicking any empty space inside the category card opens the category sheet;
+            // later icon spots sit on top and still launch apps directly.
+            let card_spot = ui.spot(box_r, label, 14.0, Act::StartTile(Tile::Folder(folder_id)));
+            card_spot.glow = None;
             ui.spot(label_r, label, 8.0, Act::StartTile(Tile::Folder(folder_id)));
             ui.center(label, label_r, 12.0, if open { 600 } else { 400 }, if open { c.accent } else { c.dim });
 

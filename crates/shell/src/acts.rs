@@ -608,13 +608,23 @@ impl App {
             }
             Act::ResetBrightness(m) => {
                 let all = self.st.cfg.quick.all_screens;
+                let saved = self.st.cfg.quick.default_brightness;
                 for x in self.st.screens.iter_mut().filter(|x| all || x.monitor == m) {
-                    if let Some(&orig) = self.st.initial_brightness.get(&x.monitor) {
+                    if let Some(orig) = saved.or_else(|| self.st.initial_brightness.get(&x.monitor).copied()) {
                         x.level = orig;
                         let _ = self.to.light.send(smooth_platform::power::Cmd::Set(x.monitor, orig));
                     }
                 }
                 self.dirty |= topic::SOUND;
+            }
+            Act::SaveDefaultBrightness(m) => {
+                if let Some(cur) = self.st.screens.iter().find(|x| x.monitor == m).map(|x| x.level) {
+                    self.set(|c| c.quick.default_brightness = Some(cur));
+                    let zh = smooth_core::i18n::language_code().starts_with("zh");
+                    let pct = crate::views::bar::percent(cur);
+                    let msg = if zh { format!("已将 {pct} 设为默认亮度") } else { format!("Default brightness set to {pct}") };
+                    self.hint(crate::ui::g::SUN, &msg, "");
+                }
             }
             Act::Mute => {
                 self.st.sound.muted ^= true;

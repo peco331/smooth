@@ -474,10 +474,15 @@ fn main(ui: &mut Ui, mut a: Rect) {
         r.cut_right(6.0);
         ui.slider(r, s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
         level(ui, r, s.level, &percent(s.level));
-        let orig = st.initial_brightness.get(&s.monitor).copied().unwrap_or(s.level);
+        let orig = st.cfg.quick.default_brightness.or_else(|| st.initial_brightness.get(&s.monitor).copied()).unwrap_or(s.level);
         let zh = smooth_core::i18n::language_code().starts_with("zh");
-        let tip = if zh { format!("恢复默认亮度 ({})", percent(orig)) } else { format!("Reset brightness ({})", percent(orig)) };
+        let tip = if zh {
+            format!("恢复默认亮度 ({}) · 右键设为默认", percent(orig))
+        } else {
+            format!("Reset brightness ({}) · Right-click to set default", percent(orig))
+        };
         let btn = ui.icon_button(reset_btn, g::RESTART, &tip, Act::ResetBrightness(s.monitor));
+        btn.alt = Act::SaveDefaultBrightness(s.monitor);
         btn.tip = Some(tip);
         a.cut_top(10.0);
     }

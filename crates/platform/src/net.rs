@@ -164,6 +164,8 @@ pub enum Cmd {
     Watch(Watch),
     /// Connect a paired device, or let it go.
     Ask(u128, bool),
+    /// Driver request completed on a worker thread.
+    AskDone(u128, bool, bool),
     /// See whether it has done so; so many looks are left.
     Asked(u128, bool, u8),
     Connect(String, Option<String>),
@@ -600,10 +602,16 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                 }
                 Cmd::Ask(device, connect) => {
                     net.ask(device, connect);
-                    // The driver may keep us waiting for its answer.
+                    // Run driver/radio IOCTL off the net loop so slow audio drivers never stall UI updates.
                     post(net.clone());
-                    let taken = headset::ask(device, connect);
-                    later(&own, 600, Cmd::Asked(device, connect, if taken { 14 } else { 0 }));
+                    let own = own.clone();
+                    crate::util::thread("bt-ask", move || {
+                        let taken = headset::ask(device, connect);
+                        let _ = own.send(Cmd::AskDone(device, connect, taken));
+                    });
+                }
+                Cmd::AskDone(device, connect, taken) => {
+                    later(&own, 500, Cmd::Asked(device, connect, if taken { 16 } else { 0 }));
                 }
                 Cmd::Asked(device, connect, left) => {
                     let done = headset::ends().iter().any(|e| e.of == device && e.open) == connect;

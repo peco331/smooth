@@ -11,7 +11,7 @@
 param(
     [string]$RepoDir = (Split-Path -Parent $PSScriptRoot),
     [string]$CustomBranch = 'feat/local-fixes',
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Smooth'),
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Smooth'),
     [switch]$PushFork,
     [switch]$ForceRebuild,
     [switch]$RegisterTask,
@@ -42,7 +42,7 @@ function Send-Toast {
         $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
         $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$escTitle</text><text>$escBody</text></binding></visual></toast>")
         $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Smooth.AutoSync').Show($toast)
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe').Show($toast)
     } catch {
         Write-Log "Toast notification skipped: $($_.Exception.Message)"
     }
@@ -205,8 +205,18 @@ try {
         } else {
             & $builtExe --quit
         }
-        for ($i = 0; $i -lt 40; $i++) {
-            if (-not (Get-Process -Name smooth -ErrorAction SilentlyContinue)) { break }
+        for ($i = 0; $i -lt 50; $i++) {
+            $procs = Get-Process -Name smooth -ErrorAction SilentlyContinue
+            $unlocked = $true
+            if (Test-Path $targetExe) {
+                try {
+                    $fs = [System.IO.File]::Open($targetExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                    $fs.Close()
+                } catch {
+                    $unlocked = $false
+                }
+            }
+            if (-not $procs -and $unlocked) { break }
             Start-Sleep -Milliseconds 250
         }
     }
@@ -229,7 +239,12 @@ try {
 
     if ($wasRunning) {
         Write-Log 'Relaunching Smooth silently...'
-        Start-Process -FilePath $targetExe -WorkingDirectory $InstallDir
+        if (Get-ScheduledTask -TaskName 'Smooth-Autostart' -ErrorAction SilentlyContinue) {
+            Start-ScheduledTask -TaskName 'Smooth-Autostart'
+        } else {
+            $p = Start-Process -FilePath $targetExe -WorkingDirectory $InstallDir -PassThru
+            if ($p) { try { $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Normal } catch {} }
+        }
     }
 
     Send-Toast 'Smooth 已静默更新' "已同步上游 $latestTag 并自动合入本地定制补丁。"

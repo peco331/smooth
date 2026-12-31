@@ -257,7 +257,7 @@ fn list_entries(entries: &[Entry]) -> Vec<Layout> {
         .iter()
         .map(|l| {
             let alone = all.iter().filter(|o| o.language == l.language).count() == 1;
-            let twice = entries.iter().filter(|e| e.langid as u16 == l.id as u16).count() > 1;
+            let twice = entries.iter().filter(|e| e.langid == l.id as u16).count() > 1;
             (locale(l.id, if alone { LOCALE_SLOCALIZEDLANGUAGENAME } else { LOCALE_SLOCALIZEDDISPLAYNAME }), twice)
         })
         .collect();
@@ -295,10 +295,8 @@ fn active_id(hkl: isize, entries: &[Entry], mgr: Option<&(ITfInputProcessorProfi
                 if entries.iter().any(|e| e.id == id) {
                     return id;
                 }
-            } else if p.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT && !p.hkl.is_invalid() && p.hkl.0 as isize == hkl {
-                if entries.iter().any(|e| e.id == hkl) {
-                    return hkl;
-                }
+            } else if p.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT && !p.hkl.is_invalid() && p.hkl.0 as isize == hkl && entries.iter().any(|e| e.id == hkl) {
+                return hkl;
             }
         }
     }
@@ -407,7 +405,7 @@ pub fn start(post: Post<Now>) -> Sender<Ask> {
     // A change comes a moment after the keys for it, and with an input method a longer one.
     const LOOKS: [u64; 2] = [60, 240];
     let (tx, rx) = channel();
-    crate::util::thread("keyboard", move || {
+    let _ = std::thread::Builder::new().name("keyboard".into()).stack_size(512 * 1024).spawn(move || {
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
         let mgr = tsf_mgr();
         let mut entries;

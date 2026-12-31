@@ -1475,6 +1475,7 @@ mod tests {
             "search.own",
             "search.hidden",
             "search.app_categories",
+            "quick.default_brightness",
             "alerts.muted",
             "alerts.no_flash",
             "weather.town",

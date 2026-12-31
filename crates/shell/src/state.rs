@@ -365,6 +365,7 @@ pub enum Act {
     Output(String),
     Mixer,
     ResetBrightness(isize),
+    SaveDefaultBrightness(isize),
     Mute,
     MuteApp(String, bool),
     /// Mute all microphones, or none.

@@ -920,6 +920,8 @@ pub struct QuickCfg {
     pub chime: bool,
     /// What can be pulled out, while there is something.
     pub drives: bool,
+    /// Optional user-saved default brightness (`0.0`..=`1.0`) restored by the quick-panel reset button.
+    pub default_brightness: Option<f32>,
 }
 
 impl QuickCfg {
@@ -1204,6 +1206,7 @@ impl Default for QuickCfg {
             all_screens: false,
             chime: false,
             drives: true,
+            default_brightness: None,
         }
     }
 }
@@ -1433,6 +1436,17 @@ impl Config {
         self.bar.repair();
         let mut seen = std::collections::HashSet::new();
         self.quick.tiles.retain(|t| seen.insert(*t));
+        self.quick.default_brightness = self.quick.default_brightness.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));
+        self.search.start_width = if self.search.start_width.is_finite() {
+            self.search.start_width.clamp(SearchCfg::START_WIDTH_MIN, SearchCfg::START_WIDTH_MAX)
+        } else {
+            1.0
+        };
+        self.search.start_height = if self.search.start_height.is_finite() {
+            self.search.start_height.clamp(SearchCfg::START_HEIGHT_MIN, SearchCfg::START_HEIGHT_MAX)
+        } else {
+            1.0
+        };
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
