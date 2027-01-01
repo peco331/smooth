@@ -877,6 +877,7 @@ impl App {
         self.starts(id);
         let (x, y) = self.pointer();
         tray::click(i, tray::Click::Left, x, y, windows::Win32::Foundation::RECT { left: x, top: y, right: x + 1, bottom: y + 1 });
+        self.after(Tick::Windows, 200);
         self.unanswered = Some((id.into(), front));
         self.later(Tick::Answer, 1000);
     }
@@ -981,6 +982,7 @@ impl App {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
             }
             tray::click(&t, c, x, y, place);
+            self.after(Tick::Windows, 200);
         }
     }
     pub fn copy(&self, t: &str) -> bool {

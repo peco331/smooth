@@ -506,6 +506,9 @@ impl Overlay {
         self.strip = None;
         self.strip_tries = 0;
     }
+    pub fn has_strip(&self) -> bool {
+        self.strip.is_some()
+    }
 
     /// The bar is one piece now. What is full screen has nothing of the kind next to it.
     fn whole(&self, st: &State) -> bool {

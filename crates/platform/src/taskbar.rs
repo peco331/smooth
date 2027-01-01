@@ -111,7 +111,7 @@ fn data(h: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, ..Default::default() }
 }
 fn state() -> u32 {
-    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) as u32 }
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(crate::tray::host())) as u32 }
 }
 fn set_state(state: u32) {
     if let Some(h) = explorer_bars().first() {

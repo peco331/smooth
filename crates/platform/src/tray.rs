@@ -454,18 +454,37 @@ fn appbar_needs_remarshal(cb_data: u32, msg: &AppBarMsg) -> bool {
     cb_data as usize == size_of::<AppBarMsg>() && msg.data.size as usize == size_of::<AppBarDataV2>() && msg.shared != 0 && msg.source_pid != 0
 }
 
+/// Our `Shell_TrayWnd` proxy handle, or null while stopped.
+pub(crate) fn host() -> HWND {
+    hwnd(WINDOW.load(Relaxed))
+}
+
 /// Explorer's taskbar is set to hide itself while ours is there, but it never comes back at the edge. Told that it waits
-/// there, Windows Terminal leaves a gap for it when maximised. Bars of other programs that hide are a different matter.
-unsafe fn answer_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
+/// there, Windows Terminal leaves a gap for it when maximised, and Chromium/Electron trims 2px off maximised client areas
+/// when `ABM_GETSTATE` still reports `ABS_AUTOHIDE`. Bars of other programs that hide are a different matter.
+unsafe fn answer_appbar(h: HWND, w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     let answer = unsafe { forward_appbar(w, c) };
-    let about_hiding = !c.lpData.is_null() && c.cbData as usize == size_of::<AppBarMsg>() && {
+    if !c.lpData.is_null() && c.cbData as usize == size_of::<AppBarMsg>() && crate::taskbar::hidden() {
         let msg = unsafe { std::ptr::read_unaligned(c.lpData as *const AppBarMsg) };
-        matches!(msg.message, ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX)
-    };
-    if about_hiding && answer.0 != 0 && crate::taskbar::hidden() && names(answer, &crate::taskbar::explorer_bars()) {
-        return LRESULT(0);
+        match msg.message {
+            ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX if answer.0 != 0 && names(answer, &crate::taskbar::explorer_bars()) => {
+                return LRESULT(0);
+            }
+            ABM_GETSTATE => {
+                let internal = w.0 == h.0 as usize || msg.data.hwnd == id(h) as u32;
+                return strip_autohide_state(answer, internal);
+            }
+            _ => {}
+        }
     }
     answer
+}
+fn strip_autohide_state(answer: LRESULT, internal: bool) -> LRESULT {
+    if internal {
+        answer
+    } else {
+        LRESULT(answer.0 & !(ABS_AUTOHIDE as isize))
+    }
 }
 /// Is a window among these? Only the lower half of a handle counts, and an answer may bring no more along.
 fn names(answer: LRESULT, bars: &[HWND]) -> bool {
@@ -670,7 +689,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         return LRESULT(at);
                     }
                 }
-                let through = if c.dwData == 0 { answer_appbar(w, c) } else { forward(m, w, l) };
+                let through = if c.dwData == 0 { answer_appbar(h, w, c) } else { forward(m, w, l) };
                 if c.dwData != 1 || c.lpData.is_null() {
                     return through;
                 }
@@ -1248,6 +1267,9 @@ mod tests {
         assert!(names(LRESULT(0x8000_0100), &bars), "without the sign");
         assert!(!names(LRESULT(0x1_04D3), &bars), "the bar of another program");
         assert!(!names(LRESULT(0x1_04D2), &[]));
+        assert_eq!(strip_autohide_state(LRESULT(ABS_AUTOHIDE as isize), false), LRESULT(0));
+        assert_eq!(strip_autohide_state(LRESULT((ABS_AUTOHIDE | ABS_ALWAYSONTOP) as isize), false), LRESULT(ABS_ALWAYSONTOP as isize));
+        assert_eq!(strip_autohide_state(LRESULT(ABS_AUTOHIDE as isize), true), LRESULT(ABS_AUTOHIDE as isize));
     }
     #[test]
     fn appbar_wire_layout_matches_windows() {

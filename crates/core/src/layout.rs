@@ -80,6 +80,39 @@ pub fn follow_room(window: Sides, old: Sides, new: Sides, most: i32) -> Option<S
     (old != new && least >= 0 && largest <= most && largest - least <= 2).then(|| std::array::from_fn(|i| window[i] + new[i] - old[i]))
 }
 
+/// Clamp a maximised window whose frame overhangs into the space reserved for the bar.
+/// Unreserved sides must carry a uniform positive resize border (`1..=most`, spread `<= 2`), so
+/// borderless full-screen windows (zero overhang) and non-maximised windows are never touched.
+pub fn fit_work_area(window: Sides, monitor: Sides, work: Sides, most: i32) -> Option<Sides> {
+    if monitor == work {
+        return None;
+    }
+    let over = [work[0] - window[0], work[1] - window[1], window[2] - work[2], window[3] - work[3]];
+    let (mut least, mut largest, mut count) = (i32::MAX, i32::MIN, 0);
+    for i in 0..4 {
+        if work[i] == monitor[i] {
+            least = least.min(over[i]);
+            largest = largest.max(over[i]);
+            count += 1;
+        }
+    }
+    if count < 2 || least < 1 || largest > most || largest - least > 2 {
+        return None;
+    }
+    let mut out = window;
+    let mut changed = false;
+    for i in 0..4 {
+        if work[i] != monitor[i] {
+            let strip = (work[i] - monitor[i]).abs();
+            if over[i] > largest + 2 && over[i] <= strip + largest + 2 {
+                out[i] = if i < 2 { work[i] - least } else { work[i] + least };
+                changed = true;
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Item<K> {
     pub kind: K,
@@ -302,6 +335,26 @@ mod tests {
         assert_eq!(follow_room([100, 100, 900, 700], taskbar, all, 20), None);
         assert_eq!(follow_room([-8, -8, 1288, 1400], taskbar, all, 20), None);
         assert_eq!(follow_room([-8, -8, 2568, 1400], taskbar, taskbar, 20), None);
+    }
+    #[test]
+    fn a_maximised_window_that_protrudes_into_a_reserved_strip_is_clamped() {
+        let mon = [0, 0, 2560, 1440];
+        let work = [0, 0, 2560, 1373];
+        // Captionless Electron/Chromium window restored from tray at full monitor size + 7px border.
+        assert_eq!(fit_work_area([-7, -7, 2567, 1447], mon, work, 20), Some([-7, -7, 2567, 1380]));
+        // Stale 48px-taskbar maximized rect restored from tray after Smooth reserved 67px.
+        assert_eq!(fit_work_area([-8, -8, 2568, 1400], mon, work, 20), Some([-8, -8, 2568, 1381]));
+        // Top, left, right, and secondary-monitor bars.
+        assert_eq!(fit_work_area([-7, -7, 2567, 1447], mon, [0, 67, 2560, 1440], 20), Some([-7, 60, 2567, 1447]));
+        assert_eq!(fit_work_area([-7, -7, 2567, 1447], mon, [67, 0, 2560, 1440], 20), Some([60, -7, 2567, 1447]));
+        assert_eq!(fit_work_area([-7, -7, 2567, 1447], mon, [0, 0, 2493, 1440], 20), Some([-7, -7, 2500, 1447]));
+        assert_eq!(fit_work_area([-1927, 113, 7, 1327], [-1920, 120, 0, 1320], [-1920, 120, 0, 1253], 20), Some([-1927, 113, 7, 1260]));
+        // Already fitted, zero-border fullscreen, no reserved strip, or normal window: untouched.
+        assert_eq!(fit_work_area([-8, -8, 2568, 1381], mon, work, 20), None);
+        assert_eq!(fit_work_area([0, 0, 2560, 1373], mon, work, 20), None);
+        assert_eq!(fit_work_area([0, 0, 2560, 1440], mon, work, 20), None);
+        assert_eq!(fit_work_area([-7, -7, 2567, 1447], mon, mon, 20), None);
+        assert_eq!(fit_work_area([100, 100, 900, 700], mon, work, 20), None);
     }
     #[test]
     fn who_is_away_keeps_the_place() {

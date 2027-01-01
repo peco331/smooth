@@ -3,7 +3,7 @@ use crate::image::{self, Pixels};
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, reg_u32, text};
 use crate::Post;
 use smooth_core::config::Profile;
-use smooth_core::layout::{follow_room, land, Sides};
+use smooth_core::layout::{fit_work_area as clamp_work_area, follow_room, land, Sides};
 use smooth_core::tasks::Aside;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -294,6 +294,9 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+pub fn zoomed(h: isize) -> bool {
+    unsafe { IsZoomed(hwnd(h)).as_bool() }
+}
 /// Out of sight, although it is still open.
 pub fn minimized(h: isize) -> bool {
     unsafe { IsIconic(hwnd(h)).as_bool() || cloaked(hwnd(h)) && set_aside(hwnd(h)) }
@@ -348,6 +351,31 @@ pub fn follow(rooms: &[(isize, Sides, Sides)]) {
                 let _ = SetWindowPos(h, None, x, y, right - x, bottom - y, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
         }
+    }
+}
+
+/// Clamp a maximised window back into its monitor's work area if its frame extends into a reserved bar strip.
+/// Returns the current work area if a resize was requested, or `None` if already within bounds.
+pub fn fit_work_area(h: isize) -> Option<Sides> {
+    unsafe {
+        let w = hwnd(h);
+        let mut r = RECT::default();
+        let filled = IsWindowVisible(w).as_bool() && IsZoomed(w).as_bool() && !IsIconic(w).as_bool();
+        if !filled || pid(w) == GetCurrentProcessId() || GetWindowRect(w, &mut r).is_err() || fullscreen(h).is_some() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut m).as_bool() {
+            return None;
+        }
+        let now = [r.left, r.top, r.right, r.bottom];
+        let mon = [m.rcMonitor.left, m.rcMonitor.top, m.rcMonitor.right, m.rcMonitor.bottom];
+        let work = [m.rcWork.left, m.rcWork.top, m.rcWork.right, m.rcWork.bottom];
+        let most = 20 * GetDpiForWindow(w).max(96) as i32 / 96;
+        let [x, y, right, bottom] = clamp_work_area(now, mon, work, most)?;
+        let _ = SetWindowPos(w, None, x, y, right - x, bottom - y, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        Some(work)
     }
 }
 

@@ -349,6 +349,8 @@ pub struct App {
     /// The taskbar of Explorer that knows of us.
     explorer: isize,
     rooms: taskbar::Rooms,
+    /// Maximised windows already clamped to each monitor's work area, to avoid retrying stubborn windows.
+    fitted: HashMap<isize, smooth_core::layout::Sides>,
     visible: bool,
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
@@ -534,6 +536,7 @@ impl App {
             xbox: false,
             explorer: taskbar::main_bar(),
             rooms: taskbar::Rooms::now(),
+            fitted: HashMap::new(),
             visible: true,
             looks: 0,
             listening: None,
@@ -2478,8 +2481,34 @@ impl App {
         }
     }
 
+    /// Keep maximised windows off a reserved bar strip when an app restores them at full monitor bounds
+    /// (for example frameless Electron windows restored from the system tray without `WS_CAPTION`).
+    fn fit_maximized(&mut self) {
+        self.fitted.retain(|h, _| self.st.wins.iter().any(|w| w.hwnd == *h && !w.minimized) && wins::zoomed(*h));
+        if !taskbar::calm(Duration::from_millis(100)) {
+            return;
+        }
+        let reserved: Vec<isize> = self.screens.iter().filter(|s| s.has_strip()).map(|s| s.m.id).collect();
+        if reserved.is_empty() {
+            return;
+        }
+        for w in &self.st.wins {
+            if w.minimized || !reserved.contains(&w.monitor) {
+                continue;
+            }
+            let Some(work) = taskbar::work_area(w.monitor).map(|(l, t, r, b)| [l, t, r, b]) else { continue };
+            if self.fitted.get(&w.hwnd) == Some(&work) {
+                continue;
+            }
+            if let Some(work) = wins::fit_work_area(w.hwnd) {
+                self.fitted.insert(w.hwnd, work);
+            }
+        }
+    }
+
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
+        self.fit_maximized();
         let foreground = wins::foreground();
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
