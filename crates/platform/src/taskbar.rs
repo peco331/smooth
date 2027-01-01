@@ -240,6 +240,77 @@ fn solid(h: HWND) {
 /// It is not ours, or is being given back, so nobody may hide it again. A copy that never took it leaves it alone, even
 /// if there is a note of another one.
 static RETURNED: AtomicBool = AtomicBool::new(true);
+static VEIL_START: AtomicBool = AtomicBool::new(false);
+static START_LOCK: Mutex<()> = Mutex::new(());
+
+/// Whether `exe` is the Windows Start menu host (`StartMenuExperienceHost.exe`), excluding SearchHost.
+pub(crate) fn is_start_menu_exe(exe: &str) -> bool {
+    crate::util::file_stem(exe).eq_ignore_ascii_case("StartMenuExperienceHost")
+}
+
+/// Top-level `CoreWindow`s belonging to `StartMenuExperienceHost.exe`.
+/// Uses `FindWindowExW` because Start sits in an immersive z-order band omitted by `EnumWindows`.
+fn start_menu_windows() -> Vec<HWND> {
+    let mut out = vec![];
+    unsafe {
+        let mut after = None;
+        while let Ok(h) = FindWindowExW(None, after, w!("Windows.UI.Core.CoreWindow"), None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != 0 && pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| is_start_menu_exe(&p)) {
+                out.push(h);
+            }
+            after = Some(h);
+        }
+    }
+    out
+}
+
+pub fn start_veiled() -> bool {
+    VEIL_START.load(SeqCst)
+}
+
+/// Keep Windows' own Start menu window transparent while Smooth owns the Win key, so an elevated
+/// foreground window (which bypasses `WH_KEYBOARD_LL`) cannot flash it before `replace_start` closes it.
+pub fn veil_start(on: bool) {
+    let was = VEIL_START.swap(on, SeqCst);
+    if on {
+        ask(|| {
+            let _g = START_LOCK.lock().unwrap();
+            if VEIL_START.load(SeqCst) {
+                for h in start_menu_windows() {
+                    clear(h);
+                }
+            }
+        });
+    } else if was {
+        ask(restore_start);
+    }
+}
+
+/// Re-apply transparency immediately if `StartMenuExperienceHost` created a new window or reset its style.
+pub fn cover_start(hwnd: isize) {
+    if !VEIL_START.load(SeqCst) || hwnd == 0 {
+        return;
+    }
+    let h = crate::util::hwnd(hwnd);
+    if is_clear(h) {
+        return;
+    }
+    let _g = START_LOCK.lock().unwrap();
+    if VEIL_START.load(SeqCst) && !is_clear(h) {
+        clear(h);
+    }
+}
+
+/// Make Windows' own Start menu window visible again. Safe to call at any time, from any process.
+pub fn restore_start() {
+    VEIL_START.store(false, SeqCst);
+    let _g = START_LOCK.lock().unwrap();
+    for h in start_menu_windows() {
+        solid(h);
+    }
+}
 
 pub fn hidden() -> bool {
     note().exists()
@@ -283,6 +354,14 @@ pub fn cover_again() {
             if state() & ABS_AUTOHIDE == 0 {
                 set_state(ABS_AUTOHIDE);
                 clear_all();
+            }
+        }
+        if VEIL_START.load(SeqCst) {
+            let _g = START_LOCK.lock().unwrap();
+            if VEIL_START.load(SeqCst) {
+                for h in start_menu_windows() {
+                    clear(h);
+                }
             }
         }
     });
@@ -542,6 +621,15 @@ mod tests {
             PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
         }
     }
+    #[test]
+    fn start_menu_exe_matches_only_start_host_not_search() {
+        assert!(is_start_menu_exe(r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe"));
+        assert!(is_start_menu_exe(r"c:\windows\systemapps\startmenuexperiencehost.exe"));
+        assert!(!is_start_menu_exe(r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe"));
+        assert!(!is_start_menu_exe(r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe"));
+        assert!(!is_start_menu_exe(r"C:\Windows\explorer.exe"));
+    }
+
     #[test]
     fn nobody_waits_for_an_explorer_that_does_not_answer() {
         let (tx, rx) = channel::<()>();

@@ -862,6 +862,8 @@ pub enum Change {
     Banner,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
+    /// Windows' Start menu window cloaked or uncloaked.
+    Start,
 }
 
 /// Keep the banners of Windows off the screen, because we show what they say.
@@ -925,6 +927,15 @@ thread_local! {
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+fn is_start_menu_window(h: HWND) -> bool {
+    if !crate::taskbar::start_veiled() || class(h) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    let mut p = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+    p != 0 && process_path(p).is_some_and(|e| crate::taskbar::is_start_menu_exe(&e))
+}
+
 /// Watch for what the shell hook does not report. Runs on its own thread; costs nothing while nothing happens.
 pub fn watch(post: Post<Change>) {
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
@@ -933,7 +944,16 @@ pub fn watch(post: Post<Change>) {
         }
         let what = match ev {
             EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED if (NO_BANNERS.load(Relaxed) || BANNERS.get().is_some()) && is_banner(h) => return banner(h, ev == EVENT_OBJECT_UNCLOAKED),
+            EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED if is_start_menu_window(h) => {
+                if ev == EVENT_OBJECT_UNCLOAKED {
+                    crate::taskbar::cover_start(id(h));
+                }
+                Change::Start
+            }
             EVENT_SYSTEM_FOREGROUND => {
+                if is_start_menu_window(h) {
+                    crate::taskbar::cover_start(id(h));
+                }
                 follow(h);
                 Change::Foreground
             }
@@ -951,6 +971,10 @@ pub fn watch(post: Post<Change>) {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
+                    "Windows.UI.Core.CoreWindow" if is_start_menu_window(h) => {
+                        crate::taskbar::cover_start(id(h));
+                        return;
+                    }
                     _ => return,
                 }
                 // Explorer may show it as often as we hide it. Whoever hears of it looks again a little later.

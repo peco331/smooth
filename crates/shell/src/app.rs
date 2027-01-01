@@ -1716,6 +1716,7 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
+            Msg::Windows(wins::Change::Start) => self.replace_start(),
             Msg::Stats(s, top) => {
                 let was = views::bar::meters(st);
                 st.cpu.push_back(s.cpu);
@@ -2265,6 +2266,7 @@ impl App {
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
         keys::THEIR_START.store(self.st.cfg.search.windows_start, Relaxed);
+        taskbar::veil_start(!self.run.trial && !self.run.hands_off && g.win_key && !self.st.cfg.search.windows_start);
         let alt_tab = !self.run.trial && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::SAME_APP.store(alt_tab && self.st.cfg.switcher.same_app, Relaxed);
@@ -3762,6 +3764,9 @@ impl App {
         self.tray_hover.end();
         self.screens.clear();
         if !self.run.trial {
+            if !self.run.hands_off {
+                taskbar::restore_start();
+            }
             taskbar::give_back(Duration::from_secs(2));
             self.rooms.clone().follow_soon();
         }

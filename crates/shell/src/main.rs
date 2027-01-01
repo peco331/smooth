@@ -100,7 +100,10 @@ fn run(trial: bool) {
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };
     if !trial {
-        // A copy that did not end properly may have left the taskbar hidden.
+        // A copy that did not end properly may have left the taskbar or Start menu hidden.
+        if !how.hands_off {
+            taskbar::restore_start();
+        }
         taskbar::give_back(PATIENCE);
         guard::start();
         if !how.hands_off {
@@ -115,6 +118,9 @@ fn run(trial: bool) {
         panicked()
     }));
     if let Err(e) = app::start(how) {
+        if !trial && !how.hands_off {
+            taskbar::restore_start();
+        }
         taskbar::give_back(PATIENCE);
         install::failed(&e);
         std::process::exit(1);
@@ -128,6 +134,7 @@ fn panicked() -> ! {
         util::end_thread();
     }
     smooth_core::store::finish_writing();
+    taskbar::restore_start();
     taskbar::give_back(PATIENCE);
     util::end_process(guard::PANIC)
 }
