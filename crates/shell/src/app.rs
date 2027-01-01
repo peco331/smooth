@@ -1084,8 +1084,8 @@ impl App {
             }
             Tick::Devices => {
                 let _ = self.to.net.send(net::Cmd::Devices);
-                // A headset only tells its battery some time after it has connected; BatteryHub updates every minute.
-                let secs = if std::mem::take(&mut self.devices.fresh) { 15 } else { 60 };
+                // A headset only tells its battery some time after it has connected.
+                let secs = if std::mem::take(&mut self.devices.fresh) { 15 } else { 600 };
                 self.devices.next = Instant::now() + Duration::from_secs(secs);
                 self.look_at_devices();
             }
