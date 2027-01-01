@@ -5,7 +5,7 @@ use crate::Post;
 use smooth_core::hush::{out, Hush};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_ACCESSDENIED, PROPERTYKEY};
@@ -44,6 +44,8 @@ pub struct Sound {
 pub enum Cmd {
     Refresh,
     Volume(f32),
+    /// Flush the final slider value when released and reconcile UI state with the endpoint.
+    CommitVolume(f32),
     /// Change by hundredths.
     Step(i32),
     /// Let hear how loud it is now.
@@ -278,6 +280,78 @@ pub fn ring(on: bool) {
     };
 }
 
+/// Minimum spacing between live drag writes to hardware-volume endpoints (e.g. Bluetooth AVRCP)
+/// so rapid mouse moves do not flood the radio command queue.
+const HW_VOLUME_INTERVAL: Duration = Duration::from_millis(60);
+
+fn normalize_volume(target: f32, hardware: bool) -> f32 {
+    let level = target.clamp(0.0, 1.0);
+    if hardware {
+        (level * 100.0).round() / 100.0
+    } else {
+        level
+    }
+}
+
+/// Coalesces and rate-limits continuous slider drags on hardware-volume endpoints while keeping
+/// software endpoints immediate and ensuring the final released value always lands.
+#[derive(Default)]
+struct VolumeGate {
+    last_sent: Option<(f32, Instant)>,
+    pending: Option<f32>,
+}
+impl VolumeGate {
+    fn reset(&mut self) {
+        self.last_sent = None;
+        self.pending = None;
+    }
+    fn submit(&mut self, target: f32, hardware: bool, now: Instant) -> Option<f32> {
+        let level = normalize_volume(target, hardware);
+        if !hardware {
+            self.pending = None;
+            self.last_sent = Some((level, now));
+            return Some(level);
+        }
+        let mute_edge = level <= 0.001 || self.last_sent.is_some_and(|(prev, _)| prev <= 0.001);
+        if !mute_edge && self.last_sent.is_some_and(|(prev, _)| (prev - level).abs() < 0.0005) {
+            self.pending = None;
+            return None;
+        }
+        if !mute_edge && self.last_sent.is_some_and(|(_, at)| now.saturating_duration_since(at) < HW_VOLUME_INTERVAL) {
+            self.pending = Some(level);
+            return None;
+        }
+        self.pending = None;
+        self.last_sent = Some((level, now));
+        Some(level)
+    }
+    fn commit(&mut self, target: f32, hardware: bool, now: Instant) -> Option<f32> {
+        self.pending = None;
+        let level = normalize_volume(target, hardware);
+        if self.last_sent.is_some_and(|(prev, _)| (prev - level).abs() < 0.0005) {
+            return None;
+        }
+        self.last_sent = Some((level, now));
+        Some(level)
+    }
+    fn flush_due(&mut self, now: Instant) -> Option<f32> {
+        let level = self.pending?;
+        if self.last_sent.is_some_and(|(_, at)| now.saturating_duration_since(at) < HW_VOLUME_INTERVAL) {
+            return None;
+        }
+        self.pending = None;
+        if self.last_sent.is_some_and(|(prev, _)| (prev - level).abs() < 0.0005) {
+            return None;
+        }
+        self.last_sent = Some((level, now));
+        Some(level)
+    }
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.pending?;
+        Some(self.last_sent.map_or(Duration::ZERO, |(_, at)| HW_VOLUME_INTERVAL.saturating_sub(now.saturating_duration_since(at))))
+    }
+}
+
 /// Runs until the sender is dropped.
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -291,7 +365,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let on_volume: IAudioEndpointVolumeCallback = refresh().into();
         let on_device: IMMNotificationClient = refresh().into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
-        let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
+        let mut open: Option<(IMMDevice, IAudioEndpointVolume, String, bool)> = None;
+        let mut gate = VolumeGate::default();
         let mut last = Sound::default();
         let mut watch = false;
         let mut listen = false;
@@ -304,39 +379,66 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
             let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
             if open.as_ref().map_or("", |o| o.2.as_str()) != id {
+                gate.reset();
                 if let Some(o) = open.take() {
                     let _ = o.1.UnregisterControlChangeNotify(&on_volume);
                 }
                 if let Some(d) = current {
                     if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
                         let _ = v.RegisterControlChangeNotify(&on_volume);
-                        open = Some((d, v, id.clone()));
+                        let hw = v.QueryHardwareSupport().is_ok_and(|m| m & ENDPOINT_HARDWARE_SUPPORT_VOLUME != 0);
+                        open = Some((d, v, id.clone(), hw));
                     }
                 }
             }
             let mut stepped = None;
-            if let Some((d, v, _)) = &mut open {
-                let apply_volume = |d: &IMMDevice, v: &mut IAudioEndpointVolume, target: f32| {
+            let mut force_post = false;
+            if let Some((d, v, _, hw)) = &mut open {
+                let apply_volume = |d: &IMMDevice, v: &mut IAudioEndpointVolume, hw: &mut bool, target: f32| {
                     let level = target.clamp(0.0, 1.0);
+                    let want_mute = level <= 0.001;
+                    let is_muted = v.GetMute().is_ok_and(|m| m.as_bool());
+                    // Unmute before raising level so Bluetooth AVRCP endpoints accept the new level immediately.
+                    if is_muted && !want_mute {
+                        let _ = v.SetMute(false, std::ptr::null());
+                    }
                     if v.SetMasterVolumeLevelScalar(level, std::ptr::null()).is_err() {
                         if let Ok(fresh) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
                             let _ = fresh.RegisterControlChangeNotify(&on_volume);
+                            *hw = fresh.QueryHardwareSupport().is_ok_and(|m| m & ENDPOINT_HARDWARE_SUPPORT_VOLUME != 0);
+                            if !want_mute && fresh.GetMute().is_ok_and(|m| m.as_bool()) {
+                                let _ = fresh.SetMute(false, std::ptr::null());
+                            }
                             let _ = fresh.SetMasterVolumeLevelScalar(level, std::ptr::null());
                             *v = fresh;
                         }
                     }
-                    let want_mute = level <= 0.001;
-                    let is_muted = v.GetMute().is_ok_and(|m| m.as_bool());
-                    if is_muted != want_mute {
-                        let _ = v.SetMute(want_mute, std::ptr::null());
+                    if !is_muted && want_mute {
+                        let _ = v.SetMute(true, std::ptr::null());
                     }
                 };
                 match &next {
-                    Cmd::Volume(x) => apply_volume(d, v, *x),
+                    Cmd::Refresh => {
+                        if let Some(level) = gate.flush_due(Instant::now()) {
+                            apply_volume(d, v, hw, level);
+                        }
+                    }
+                    Cmd::Volume(x) => {
+                        if let Some(level) = gate.submit(*x, *hw, Instant::now()) {
+                            apply_volume(d, v, hw, level);
+                        }
+                    }
+                    Cmd::CommitVolume(x) => {
+                        if let Some(level) = gate.commit(*x, *hw, Instant::now()) {
+                            apply_volume(d, v, hw, level);
+                        }
+                        force_post = true;
+                    }
                     Cmd::Step(n) => {
+                        gate.reset();
                         let now = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                         let x = ((now * 100.0).round() + *n as f32) / 100.0;
-                        apply_volume(d, v, x);
+                        apply_volume(d, v, hw, x);
                     }
                     Cmd::Chime => {
                         if v.GetMute().is_ok_and(|m| !m.as_bool()) {
@@ -344,6 +446,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         }
                     }
                     Cmd::ToggleMute => {
+                        gate.reset();
                         let m = v.GetMute().is_ok_and(|m| m.as_bool());
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
@@ -404,30 +507,46 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             }
             let quiet = if listen { out(&muted()) } else { last.quiet };
             let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), quiet, stepped, ..Default::default() };
-            if let Some((d, v, _)) = &open {
+            if let Some((d, v, _, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
                     now.sessions = sessions(d);
                 }
             }
-            if now != last {
+            if force_post || now != last {
                 last = now.clone();
                 post(now);
             }
             next = match kept.take() {
                 Some(c) => c,
-                None => match if watch { rx.recv_timeout(Duration::from_millis(900)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
-                    Ok(c) => c,
-                    Err(RecvTimeoutError::Timeout) => Cmd::Refresh,
-                    Err(_) => break,
-                },
+                None => {
+                    let wait = match (watch, gate.remaining(Instant::now())) {
+                        (true, Some(d)) => Some(d.min(Duration::from_millis(900))),
+                        (true, None) => Some(Duration::from_millis(900)),
+                        (false, Some(d)) => Some(d),
+                        (false, None) => None,
+                    };
+                    match wait {
+                        Some(d) => match rx.recv_timeout(d) {
+                            Ok(c) => c,
+                            Err(RecvTimeoutError::Timeout) => Cmd::Refresh,
+                            Err(_) => break,
+                        },
+                        None => match rx.recv() {
+                            Ok(c) => c,
+                            Err(_) => break,
+                        },
+                    }
+                }
             };
             // A dragged slider sends many values; only the latest matters.
             while let Ok(c) = rx.try_recv() {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
-                    (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
+                    (Cmd::Refresh, _)
+                    | (Cmd::Volume(_), Cmd::Volume(_) | Cmd::CommitVolume(_))
+                    | (Cmd::CommitVolume(_), Cmd::CommitVolume(_)) => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
                     (Cmd::SessionStep(a, m), Cmd::SessionStep(b, n)) if a == b => next = Cmd::SessionStep(b.clone(), m + n),
@@ -707,5 +826,33 @@ mod tests {
         assert!(rank(app, &[s("Spotify.exe", false)], 0.0, false) < rank(app, &game, 0.9, true));
         assert!(rank("308046B0AF4A39CB", &spotify, 0.9, false) < rank("308046B0AF4A39CB", &game, 0.1, true));
         assert!(rank("308046B0AF4A39CB", &spotify, 0.9, false) > rank("308046B0AF4A39CB", &[], 0.0, true));
+    }
+    #[test]
+    fn hardware_volume_gate_quantizes_throttles_and_flushes_final_value() {
+        let mut gate = VolumeGate::default();
+        let t0 = Instant::now();
+        // First drag sample applies immediately, quantized to integer percent.
+        assert_eq!(gate.submit(0.5111, true, t0), Some(0.51));
+        // Duplicate quantized percent is dropped.
+        assert_eq!(gate.submit(0.514, true, t0 + Duration::from_millis(10)), None);
+        assert!(gate.remaining(t0 + Duration::from_millis(10)).is_none());
+        // Rapid drag within the AVRCP window is coalesced into pending.
+        assert_eq!(gate.submit(0.623, true, t0 + Duration::from_millis(20)), None);
+        assert_eq!(gate.submit(0.748, true, t0 + Duration::from_millis(35)), None);
+        assert!(gate.remaining(t0 + Duration::from_millis(35)).is_some());
+        // Releasing the slider flushes the final target immediately.
+        assert_eq!(gate.commit(0.748, true, t0 + Duration::from_millis(40)), Some(0.75));
+        assert!(gate.remaining(t0 + Duration::from_millis(40)).is_none());
+        // Duplicate commit does not emit an extra AVRCP write.
+        assert_eq!(gate.commit(0.75, true, t0 + Duration::from_millis(41)), None);
+        // Holding still past the interval flushes pending via timer.
+        assert_eq!(gate.submit(0.82, true, t0 + Duration::from_millis(50)), None);
+        assert_eq!(gate.flush_due(t0 + Duration::from_millis(90)), None);
+        assert_eq!(gate.flush_due(t0 + Duration::from_millis(105)), Some(0.82));
+        // Mute/unmute edges bypass throttling.
+        assert_eq!(gate.submit(0.0, true, t0 + Duration::from_millis(110)), Some(0.0));
+        assert_eq!(gate.submit(0.30, true, t0 + Duration::from_millis(115)), Some(0.30));
+        // Software-volume endpoints pass through immediately without quantization.
+        assert_eq!(gate.submit(0.5111, false, t0 + Duration::from_millis(116)), Some(0.5111));
     }
 }

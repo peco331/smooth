@@ -1095,8 +1095,11 @@ impl App {
             }
             // And so are the windows that end above the bar.
             (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),
-            (Slide::Volume, _) if self.st.cfg.quick.chime => {
-                let _ = self.to.audio.send(audio::Cmd::Chime);
+            (Slide::Volume, _) => {
+                let _ = self.to.audio.send(audio::Cmd::CommitVolume(self.st.sound.volume));
+                if self.st.cfg.quick.chime {
+                    let _ = self.to.audio.send(audio::Cmd::Chime);
+                }
             }
             _ => {}
         }
