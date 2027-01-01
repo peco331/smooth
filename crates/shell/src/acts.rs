@@ -183,6 +183,12 @@ impl App {
                     util::run(&exe, &args, false);
                 });
             }
+            Act::OpenBatteryHub(key) => {
+                self.close(false);
+                util::thread("batteryhub", move || {
+                    net::open_batteryhub_dashboard(&key);
+                });
+            }
             Act::Document(id, file) => self.open_files(id, vec![file]),
             Act::NewWindow(id) => self.launch(id, false, true),
             Act::Pin(id) => {

@@ -16,7 +16,7 @@ use windows::Foundation::TypedEventHandler;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::WiFi::*;
-use windows::Win32::System::Registry::{RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET};
+use windows::Win32::System::Registry::{RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -36,6 +36,15 @@ pub struct Asked {
     pub connect: bool,
     /// It has not done it.
     pub failed: bool,
+}
+/// A 2.4G/wireless peripheral reported by BatteryHub, kept separate from Smooth's pure Bluetooth list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peripheral {
+    pub key: String,
+    pub name: String,
+    pub kind: smooth_core::bluetooth::DeviceKind,
+    pub battery: u8,
+    pub charging: bool,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -67,6 +76,8 @@ pub struct Net {
     /// The network that could not be joined last time.
     pub failed: Option<String>,
     pub devices: Vec<Bluetooth>,
+    /// Non-Bluetooth wireless peripherals from BatteryHub (never mixed into the Bluetooth panel).
+    pub peripherals: Vec<Peripheral>,
     /// What they have not done yet, or not at all.
     pub asked: Vec<Asked>,
     /// How many times something was switched on or off here. What was read before the last of them is out of date.
@@ -712,6 +723,7 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
             } else if devices {
                 net.listed(paired());
             }
+            net.peripherals = if devices { batteryhub_peripherals() } else { vec![] };
             if last.as_ref() != Some(&net) {
                 last = Some(net.clone());
                 post(net.clone());
@@ -728,6 +740,116 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
         std::thread::sleep(Duration::from_millis(ms));
         let _ = tx.send(c);
     });
+}
+
+fn infer_peripheral_kind(name: &str, id: &str) -> smooth_core::bluetooth::DeviceKind {
+    use smooth_core::bluetooth::DeviceKind;
+    let n = name.to_lowercase();
+    let d = id.to_lowercase();
+    if ["headphone", "headset", "earbud", "buds", "airpod", "pods", "arctis", "cloud ", "blackshark", "barracuda"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Headphones;
+    }
+    if ["speaker", "soundbar"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Speaker;
+    }
+    if ["controller", "gamepad", "dualsense", "dualshock", "xbox", "joy-con", "8bitdo"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Gamepad;
+    }
+    if d.starts_with("evision:") || ["keyboard", "keypad", "keychron", "nuphy", "wooting", "mx keys", "v98", "k75", "k87"].iter().any(|k| n.contains(k)) {
+        return DeviceKind::Keyboard;
+    }
+    if ["mouse", "trackball", "trackpad", "superlight", "g pro", "g502", "g304", "g305", "viper", "deathadder", "basilisk", "mx master", "mx anywhere"].iter().any(|k| n.contains(k))
+        || d.starts_with("logi:")
+    {
+        return DeviceKind::Mouse;
+    }
+    DeviceKind::Other
+}
+
+fn kind_rank(k: smooth_core::bluetooth::DeviceKind) -> u8 {
+    use smooth_core::bluetooth::DeviceKind;
+    match k {
+        DeviceKind::Mouse => 0,
+        DeviceKind::Keyboard => 1,
+        DeviceKind::Headphones => 2,
+        DeviceKind::Gamepad => 3,
+        DeviceKind::Speaker => 4,
+        DeviceKind::Phone => 5,
+        DeviceKind::Other => 6,
+    }
+}
+
+fn parse_batteryhub_peripherals(text: &str) -> Vec<Peripheral> {
+    let mut map: std::collections::BTreeMap<String, Option<Peripheral>> = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once("  device ") else { continue };
+        let Some((head, details)) = rest.split_once("]: ") else { continue };
+        let Some((name, dev_id)) = head.rsplit_once(" [") else { continue };
+        let name = name.trim();
+        let dev_id = dev_id.trim();
+        if name.is_empty() || dev_id.is_empty() || dev_id.to_ascii_lowercase().starts_with("bt:") {
+            continue;
+        }
+        if details.contains("connected false") {
+            map.insert(dev_id.to_string(), None);
+            continue;
+        }
+        if !details.contains("connected true") {
+            continue;
+        }
+        let Some(battery) = details
+            .split(',')
+            .find_map(|part| part.trim().strip_suffix('%').and_then(|num| num.trim().parse::<u8>().ok()))
+            .filter(|&p| p <= 100)
+        else {
+            continue;
+        };
+        let charging = details.contains("charging true");
+        let kind = infer_peripheral_kind(name, dev_id);
+        map.insert(
+            dev_id.to_string(),
+            Some(Peripheral { key: dev_id.to_string(), name: name.to_string(), kind, battery, charging }),
+        );
+    }
+    let mut out: Vec<Peripheral> = map.into_values().flatten().collect();
+    out.sort_by(|a, b| kind_rank(a.kind).cmp(&kind_rank(b.kind)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
+
+fn batteryhub_peripherals() -> Vec<Peripheral> {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return vec![] };
+    let path = std::path::PathBuf::from(base).join("BatteryHub").join("Taskbar").join("BatteryHub.log");
+    let Ok(mut file) = std::fs::File::open(path) else { return vec![] };
+    use std::io::{Read, Seek, SeekFrom};
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    const MAX_TAIL: u64 = 128 * 1024;
+    if len > MAX_TAIL {
+        let _ = file.seek(SeekFrom::End(-(MAX_TAIL as i64)));
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return vec![];
+    }
+    parse_batteryhub_peripherals(&String::from_utf8_lossy(&buf))
+}
+
+/// Opens BatteryHub's native Dashboard (battery history curves & device settings) directly on `key`.
+pub fn open_batteryhub_dashboard(key: &str) -> bool {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return false };
+    let exe = std::path::PathBuf::from(base).join("Programs").join("BatteryHub").join("Taskbar").join("batteryhub-taskbar.exe");
+    if !exe.is_file() {
+        return false;
+    }
+    let Some(known) = crate::util::reg_text(HKEY_CURRENT_USER, r"Software\BatteryHub\Taskbar\Known", key) else {
+        return false;
+    };
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new(exe)
+        .args(["--dashboard", "0", &known])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -904,5 +1026,22 @@ mod tests {
         assert_eq!(n.failed, None);
         n.joined("new", true);
         assert_eq!((n.joining, n.failed), (None, None));
+    }
+
+    #[test]
+    fn batteryhub_peripherals_stay_separate_from_bluetooth() {
+        use smooth_core::bluetooth::DeviceKind;
+        let sample = "\
+2027-01-01 12:00:00  start BatteryHub v3.1
+2027-01-01 12:01:00  device Logitech G PRO Wireless [logi:unit:1]: connected true, 71%, charging false
+2027-01-01 12:02:00  device VGN V98 PRO [evision:5088]: connected true, 58%, charging false
+2027-01-01 12:03:00  device HECATE G4 S PRO [bt:{1111}]: connected true, 30%, charging false
+2027-01-01 12:04:00  device Disconnected Mouse [logi:unit:2]: connected true, 80%, charging false
+2027-01-01 12:05:00  device Disconnected Mouse [logi:unit:2]: connected false, -1%, charging false
+";
+        let list = parse_batteryhub_peripherals(sample);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].key.as_str(), list[0].kind, list[0].battery), ("logi:unit:1", DeviceKind::Mouse, 71));
+        assert_eq!((list[1].key.as_str(), list[1].kind, list[1].battery), ("evision:5088", DeviceKind::Keyboard, 58));
     }
 }

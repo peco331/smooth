@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::{Maker, Phase};
 use smooth_core::bluetooth::{rings, DeviceKind};
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
@@ -457,6 +457,76 @@ pub fn device_color(percent: u8, c: &Palette) -> Color {
     }
 }
 
+/// Top/bottom gradient pair for liquid-fill peripheral icons.
+fn liquid_colors(percent: u8, charging: bool) -> (Color, Color) {
+    if charging {
+        (rgb(0x7DFFBE), rgb(0x28D482))
+    } else if percent <= Status::LOW {
+        (rgb(0xFF8383), rgb(0xE03A45))
+    } else if percent <= 50 {
+        (rgb(0xFFD66E), rgb(0xEE9220))
+    } else {
+        (rgb(0x6DF7B4), rgb(0x22C876))
+    }
+}
+
+/// Width reserved in the status island for a liquid-fill peripheral icon.
+fn liquid_icon_width(k: DeviceKind) -> f32 {
+    match k {
+        DeviceKind::Mouse => 14.0,
+        DeviceKind::Keyboard => 22.0,
+        _ => 17.0,
+    }
+}
+
+/// Liquid-fill peripheral silhouette (mouse / keyboard / headset / gamepad) rendered natively on the glass bar.
+fn draw_liquid_device(ui: &mut Ui, k: DeviceKind, percent: u8, charging: bool, r: Rect, c: &Palette) {
+    let (top, bot) = liquid_colors(percent, charging);
+    let empty = c.dim.alpha(0.34);
+    let cutout = Color::BLACK.alpha(0.70);
+    let frac = (percent as f32 / 100.0).clamp(0.0, 1.0);
+    let fill_body = |ui: &mut Ui, body: Rect, radius: f32| {
+        ui.p.fill(body, radius, empty);
+        let h = (body.h * frac).clamp(if percent > 0 { 2.5 } else { 0.0 }, body.h);
+        if h > 0.0 {
+            let clip_r = rect(body.x, body.bottom() - h, body.w, h);
+            ui.p.clip(clip_r);
+            ui.p.fill_gradient(body, radius, &[(0.0, top), (1.0, bot)], false);
+            if percent > 4 && percent < 96 {
+                ui.p.fill(rect(body.x, body.bottom() - h, body.w, 1.0), 0.5, Color::WHITE.alpha(0.35));
+            }
+            ui.p.unclip();
+        }
+    };
+    match k {
+        DeviceKind::Mouse => {
+            let body = r.center(12.5, 18.5);
+            fill_body(ui, body, 6.25);
+            // Crisp scroll-wheel cutout near top centre.
+            ui.p.fill(rect(body.cx() - 1.0, body.y + 3.2, 2.0, 4.8), 1.0, cutout);
+        }
+        DeviceKind::Keyboard => {
+            let body = r.center(20.5, 13.5);
+            fill_body(ui, body, 3.5);
+            // Top keycap dots row + compact spacebar cutout.
+            let kw = 2.4;
+            let gap = 1.6;
+            let row_w = kw * 4.0 + gap * 3.0;
+            let sx = body.cx() - row_w / 2.0;
+            let ky = body.y + 3.2;
+            for i in 0..4 {
+                ui.p.fill(rect(sx + i as f32 * (kw + gap), ky, kw, 2.2), 0.8, cutout);
+            }
+            ui.p.fill(rect(body.cx() - 5.5, body.y + 8.3, 11.0, 2.1), 1.0, cutout);
+        }
+        _ => {
+            let body = r.center(16.0, 16.0);
+            fill_body(ui, body, 4.8);
+            ui.p.icon(device_glyph(k), body, 10.0, cutout);
+        }
+    }
+}
+
 /// The symbols that open the quick settings, from left to right.
 fn symbols(st: &State) -> Vec<Symbol> {
     let all = [
@@ -699,6 +769,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
                 });
             }
+            if st.cfg.status.devices {
+                for p in &st.net.peripherals {
+                    let pct = smooth_core::i18n::percent(p.battery);
+                    let tip = format!("{} · {}（点击查看续航曲线与设置）", p.name, pct);
+                    let col = device_color(p.battery, &c);
+                    chunk(f, &p.name, pct.clone(), Some(tip), Act::OpenBatteryHub(p.key.clone()), &mut |f| {
+                        let w = liquid_icon_width(p.kind);
+                        let (kind, battery, charging) = (p.kind, p.battery, p.charging);
+                        f.add(w, move |ui, r| draw_liquid_device(ui, kind, battery, charging, r, &c));
+                        if !f.down {
+                            f.step(4.0);
+                            f.text(&pct, 12.0, 500, col);
+                        }
+                    });
+                }
+            }
             let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
             if !rings.is_empty() {
                 let words: Vec<_> = rings.iter().map(|(d, v)| format!("{} {}", d.name, smooth_core::i18n::percent(*v))).collect();
@@ -706,12 +792,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     for (n, (d, v)) in rings.iter().enumerate() {
                         f.gap(if n > 0 { 7.0 } else { 0.0 });
                         let col = device_color(*v, &c);
-                        f.add(20.0, |ui, r| {
-                            ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, *v as f32 / 100.0, col, c.track);
-                            ui.p.icon(device_glyph(d.kind), r, 9.0, col);
-                        });
+                        let w = liquid_icon_width(d.kind);
+                        let (kind, level) = (d.kind, *v);
+                        f.add(w, move |ui, r| draw_liquid_device(ui, kind, level, false, r, &c));
                         if !f.down {
-                            f.step(3.0);
+                            f.step(4.0);
                             f.text(&smooth_core::i18n::percent(*v), 12.0, 500, col);
                         }
                     }

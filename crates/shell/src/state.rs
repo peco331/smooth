@@ -303,6 +303,8 @@ pub enum Act {
     Stopwatch,
     /// Go on for five more minutes with what is over.
     Snooze,
+    /// Open BatteryHub's Dashboard (history curves & device settings) directly on that device key.
+    OpenBatteryHub(String),
     /// Go to a video call.
     Join(String),
     Tab(Tab),
