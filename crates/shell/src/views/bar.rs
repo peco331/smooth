@@ -773,34 +773,42 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 for p in &st.net.peripherals {
                     let pct = smooth_core::i18n::percent(p.battery);
                     let tip = format!("{} · {}（点击查看续航曲线与设置）", p.name, pct);
-                    let col = device_color(p.battery, &c);
-                    chunk(f, &p.name, pct.clone(), Some(tip), Act::OpenBatteryHub(p.key.clone()), &mut |f| {
-                        let w = liquid_icon_width(p.kind);
-                        let (kind, battery, charging) = (p.kind, p.battery, p.charging);
-                        f.add(w, move |ui, r| draw_liquid_device(ui, kind, battery, charging, r, &c));
-                        if !f.down {
-                            f.step(4.0);
-                            f.text(&pct, 12.0, 500, col);
-                        }
-                    });
+                    let from = f.x;
+                    let side = if f.down { 4.0 } else { 5.0 };
+                    f.gap(side);
+                    let w = liquid_icon_width(p.kind);
+                    let (kind, battery, charging) = (p.kind, p.battery, p.charging);
+                    f.add(w, move |ui, r| draw_liquid_device(ui, kind, battery, charging, r, &c));
+                    f.gap(side);
+                    let r = f.since(from, 4.0);
+                    if let Some(ui) = &mut f.ui {
+                        let s = ui.spot(r, &p.name, 14.0, Act::OpenBatteryHub(p.key.clone()));
+                        s.alt = Act::Open(What::Menu(Menu::Bar));
+                        s.detail = pct;
+                        s.tip = Some(tip);
+                    }
                 }
             }
             let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
             if !rings.is_empty() {
                 let words: Vec<_> = rings.iter().map(|(d, v)| format!("{} {}", d.name, smooth_core::i18n::percent(*v))).collect();
-                chunk(f, "Bluetooth", words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Bluetooth)), &mut |f| {
-                    for (n, (d, v)) in rings.iter().enumerate() {
-                        f.gap(if n > 0 { 7.0 } else { 0.0 });
-                        let col = device_color(*v, &c);
-                        let w = liquid_icon_width(d.kind);
-                        let (kind, level) = (d.kind, *v);
-                        f.add(w, move |ui, r| draw_liquid_device(ui, kind, level, false, r, &c));
-                        if !f.down {
-                            f.step(4.0);
-                            f.text(&smooth_core::i18n::percent(*v), 12.0, 500, col);
-                        }
-                    }
-                });
+                let from = f.x;
+                let side = if f.down { 4.0 } else { 5.0 };
+                f.gap(side);
+                for (n, (d, v)) in rings.iter().enumerate() {
+                    f.gap(if n > 0 { 6.0 } else { 0.0 });
+                    let w = liquid_icon_width(d.kind);
+                    let (kind, level) = (d.kind, *v);
+                    f.add(w, move |ui, r| draw_liquid_device(ui, kind, level, false, r, &c));
+                }
+                f.gap(side);
+                let r = f.since(from, 4.0);
+                if let Some(ui) = &mut f.ui {
+                    let s = ui.spot(r, "Bluetooth", 14.0, Act::Toggle(What::Quick(Quick::Bluetooth)));
+                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.detail = words.join(comma());
+                    s.tip = Some(words.join(" · "));
+                }
             }
             let shown = symbols(st);
             if !shown.is_empty() {
